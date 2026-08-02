@@ -11,7 +11,7 @@ const {
   getQrCode,
 } = require("../controllers/webChat.controller");
 const uploadMealPhoto = require("../middleware/webChatUpload.middleware");
-const optimizeUploadedImage = require("../middleware/imageOptimize.middleware");
+const optimizeUploadedImage = require("../middleware/imageOptimize.middleware.js");
 const { publicLeadLimiter } = require("../middleware/rateLimit.middleware");
 
 const router = express.Router();

@@ -5,6 +5,25 @@ const ApiResponse = require("../utils/ApiResponse");
 const { Establishment, Customer, CustomerProfile, MealPhoto, Coupon, Promotion } = require("../models");
 const webChatService = require("../services/webChat.service");
 const pushService = require("../services/push.service");
+const cloudinaryService = require("../services/cloudinary.service");
+const fs = require("fs/promises");
+
+// بترفع صورة محلية (بعد ما multer حفظها وimageOptimize ضغطها) على
+// Cloudinary لو مضبوط، وترجع الرابط النهائي - غير هيك بترجع المسار
+// المحلي القديم زي ما هو (شات الويب endpoints عمومي، فما بدنا نكسره لو
+// فشل الرفع على Cloudinary لأي سبب مؤقت)
+async function resolveUploadedImageUrl(file, localUrlPath) {
+  if (cloudinaryService.isConfigured()) {
+    try {
+      const cloudUrl = await cloudinaryService.uploadImage(file.path, "lotality/webchat");
+      fs.unlink(file.path).catch(() => {});
+      return cloudUrl;
+    } catch (err) {
+      console.error("webChat.controller: فشل الرفع على Cloudinary، رح نستخدم التخزين المحلي:", err.message);
+    }
+  }
+  return localUrlPath;
+}
 
 // GET /api/web-chat/push/vapid-public-key
 // المفتاح العام يلي الفرونت إند بيحتاجه عشان يشترك بإشعارات Push - نفسه
@@ -256,7 +275,7 @@ const submitMealPhoto = asyncHandler(async (req, res) => {
   const { chatId, tableNumber } = req.body;
   if (!chatId) throw new ApiError(400, "chatId مطلوب");
 
-  const imageUrl = `/uploads/meal-photos/${req.file.filename}`;
+  const imageUrl = await resolveUploadedImageUrl(req.file, `/uploads/meal-photos/${req.file.filename}`);
 
   await webChatService.submitMealPhoto({
     chatId,
@@ -280,7 +299,7 @@ const uploadAvatar = asyncHandler(async (req, res) => {
   const customer = await Customer.findOne({ waId: chatId });
   if (!customer) throw new ApiError(404, "لسا ما في حساب مسجّل لهاد الشات");
 
-  customer.avatarUrl = `/uploads/meal-photos/${req.file.filename}`;
+  customer.avatarUrl = await resolveUploadedImageUrl(req.file, `/uploads/meal-photos/${req.file.filename}`);
   await customer.save();
 
   return ApiResponse(res, 200, { avatarUrl: customer.avatarUrl }, "تم تحديث صورة البروفايل");
