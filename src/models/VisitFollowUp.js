@@ -1,0 +1,95 @@
+const mongoose = require("mongoose");
+
+// بيمثّل رسالة متابعة مجدولة بعد ما العميل يزور منشأة عن طريق بوت الواتساب:
+// - rating: "كيف كان الأكل؟ قيّمه" (بعد ساعة من الزيارة)
+// - invoice: "ابعتلنا فاتورتك" (بعد نص ساعة من رسالة التقييم)
+// مخزّنة بقاعدة البيانات (مش setTimeout بالذاكرة) عشان لو السيرفر عمل
+// ريستارت ما تضيع المواعيد المجدولة - سكربت الجدولة (followUp.service.js)
+// بيفحص كل دقيقة شو المستحق يترسل.
+const visitFollowUpSchema = new mongoose.Schema(
+  {
+    // ملاحظة: مش required دايماً - نوع "stall_reminder" ممكن ينجدول قبل ما
+    // يتعمل سجل Customer أصلاً (مثلاً وإحنا لسا مستنيين اسم عميل جديد كلياً)
+    customerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Customer",
+      index: true,
+    },
+    establishmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Establishment",
+      required: true,
+      index: true,
+    },
+    // رقم واتساب العميل بصيغة Baileys (972xxxxxxxxx@s.whatsapp.net) - نخزنه
+    // مباشرة عشان نقدر نبعت الرسالة وقت الاستحقاق بدون ما نرجع نجيبه
+    waId: {
+      type: String,
+      required: true,
+    },
+
+    type: {
+      type: String,
+      enum: ["meal_photo_request", "meal_name_ai_fallback", "rating_request", "visit_end_check", "stall_reminder"],
+      required: true,
+    },
+
+    // مستخدم بس مع type: "stall_reminder" - حالة الجلسة (awaiting_name،
+    // awaiting_photo...) يلي العميل كان واقف فيها وقت ما جدولنا التذكير،
+    // عشان نتأكد وقت التنفيذ إنه لسا واقف بنفس السؤال (وإلا ما لازم نزعجه)
+    stallState: {
+      type: String,
+      default: null,
+    },
+    // نفس نص رسالة البوت الأصلية بالحرف - لما يحين وقت التذكير، منعيد
+    // بعتها زي ما هي (مش رسالة تذكير مختلفة)
+    stallMessage: {
+      type: String,
+      default: null,
+    },
+    // كم مرة تكرر هاد التذكير لحد هلق - عشان نوقف بعد حد أقصى (شوف
+    // MAX_STALL_REPEATS بـ followUp.service.js) وما نضل نزعج نفس الرقم للأبد
+    stallRepeatCount: {
+      type: Number,
+      default: 0,
+    },
+
+    // مستخدم بس مع type: "meal_name_ai_fallback" - ربط مباشر بصورة الوجبة
+    // يلي المفروض نحلل صورتها لو العميل ما رد باسمها
+    mealPhotoId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "MealPhoto",
+      default: null,
+    },
+
+    scheduledAt: {
+      type: Date,
+      required: true,
+      index: true,
+    },
+
+    status: {
+      type: String,
+      enum: ["pending", "sent", "cancelled", "failed"],
+      default: "pending",
+      index: true,
+    },
+    sentAt: {
+      type: Date,
+      default: null,
+    },
+    // كم مرة حاولنا نبعتها وفشلنا (مثلاً انقطاع مؤقت باتصال واتساب) - عشان
+    // نعيد المحاولة كم مرة قبل ما نستسلم نهائياً (شوف MAX_SEND_RETRIES بـ
+    // followUp.service.js) بدل ما نضيّع الرسالة للأبد من أول فشل وحيد
+    retryCount: {
+      type: Number,
+      default: 0,
+    },
+  },
+  { timestamps: true }
+);
+
+// يفيد سكربت الجدولة لما يدور على المستحقات كل دقيقة
+visitFollowUpSchema.index({ status: 1, scheduledAt: 1 });
+
+module.exports = mongoose.model("VisitFollowUp", visitFollowUpSchema);

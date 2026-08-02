@@ -1,0 +1,223 @@
+// خدمة "شات الويب" - قناة بديلة كاملة عن واتساب (Baileys)، بتعطي نفس تجربة
+// المحادثة بالضبط (نفس النصوص، نفس منطق الحالات awaiting_*، نفس النقاط)
+// بدون أي اعتماد على واتساب إطلاقاً - يعني بدون خطر حظر نهائياً.
+//
+// الفكرة الأساسية: مش منعيد كتابة منطق الرحلة من الصفر. منبني "رسالة
+// وهمية" (fake msg) بنفس الشكل يلي whatsapp.service.js متوقعه من Baileys
+// (msg.message, msg.key.remoteJid, msg._sock...)، ومنمررها لنفس دالة
+// handleIncomingMessage الموجودة أصلاً - فكل الحالات، النصوص، الجدولة،
+// النقاط... كل شي بيشتغل زي ما هو بالظبط، من غير أي تكرار كود.
+//
+// كل عميل شات ويب بياخد waId مصطنع بصيغة "web_<uuid>@webchat" (مش رقم
+// هاتف حقيقي) - وهاد فعلياً بيفعّل تلقائياً نفس مسار "تأكيد رقم الواتساب"
+// الموجود أصلاً بالكود (لأنه phoneFromJid ما بيعرف يحل رقم من @webchat)،
+// فالعميل بينسأل يكتب رقمه بنفسه - بالظبط الشي يلي بدنا ياه لشات ويب
+// أصلاً (ما عندنا رقم حقيقي مرتبط بالجلسة زي واتساب).
+
+const crypto = require("crypto");
+const { Server } = require("socket.io");
+const { Establishment, WebChatMessage } = require("../models");
+const whatsappService = require("./whatsapp.service");
+const pushService = require("./push.service");
+
+// أقصى عدد رسائل قديمة منرجعها عند الانضمام (كافي لسياق محادثة كامل بدون
+// ما نحمّل الصفحة ببيانات زايدة لو محادثة قديمة طويلة كتير)
+const HISTORY_LIMIT = 200;
+
+// رسالة "التفعيل الصامت" (زي مسح QR متكرر) - مش رسالة حقيقية من العميل،
+// فما بنخزّنها بالتاريخ عشان ما تظهر كفقاعة فاضية بالمحادثة بعد الريفرش
+const SILENT_TRIGGER_TEXT = "•";
+
+async function saveMessage({ waId, establishmentId, from, text }) {
+  if (!text || text === SILENT_TRIGGER_TEXT) return;
+  try {
+    await WebChatMessage.create({ waId, establishmentId: establishmentId || null, from, text });
+  } catch (err) {
+    console.error("webChat.service: تعذّر حفظ رسالة بالتاريخ:", err.message);
+  }
+}
+
+let io = null;
+
+// waId -> { socket, establishmentId }
+const activeChats = new Map();
+
+const WEBCHAT_JID_SUFFIX = "@webchat";
+
+function isValidWebChatId(id) {
+  return typeof id === "string" && /^web_[a-f0-9-]{20,}@webchat$/.test(id);
+}
+
+function buildAdapter(waId, establishmentId) {
+  // نفس الشكل يلي reply()/sendMessage() بـ whatsapp.service.js بتتوقعه من
+  // "sock" (sendMessage + sendPresenceUpdate) - بس هون بيبعت عبر socket.io
+  // بدل Baileys
+  return {
+    sendMessage: async (jid, { text }) => {
+      const entry = activeChats.get(waId);
+      await saveMessage({ waId, establishmentId: establishmentId || entry?.establishmentId, from: "bot", text });
+      if (!entry) return; // العميل مسكّر التاب حالياً - ما في حد يوصله (Push لاحقاً بيحل هاي)
+      entry.socket.emit("bot_message", { text, at: new Date().toISOString() });
+    },
+    sendPresenceUpdate: async (status) => {
+      const entry = activeChats.get(waId);
+      if (!entry) return;
+      entry.socket.emit("bot_typing", { typing: status === "composing" });
+    },
+  };
+}
+
+// بتتنادى من الداشبورد (صفحة العملاء) لما صاحب المنشأة يبعت رسالة يدوية
+// لعميل شات الويب مباشرة - مختلفة كلياً عن رحلة البوت الأوتوماتيكية
+// (handleIncomingMessage)، هاي مجرد رسالة "من صاحب المنشأة" بتترسل زي ما
+// هي بدون أي منطق حالات. بتنحفظ بالتاريخ دايماً (عشان تبين لما العميل
+// يفتح/يريفرش شاته)، وبتتوصل لايف لو العميل متصل هلق بالـsocket، وإلا
+// بتترسل كإشعار Push (لو مشترك فيه ومفعّل VAPID بالباك إند)
+async function sendAdminMessage({ waId, establishmentId, text, establishmentName }) {
+  if (!isValidWebChatId(waId)) throw new Error("هاد العميل مش عنده حساب شات ويب - ما فينا نوصله رسالة من هون");
+  if (!text || !text.trim()) throw new Error("نص الرسالة مطلوب");
+
+  const trimmed = text.trim();
+  await saveMessage({ waId, establishmentId, from: "bot", text: trimmed });
+
+  const entry = activeChats.get(waId);
+  if (entry) {
+    entry.socket.emit("bot_message", { text: trimmed, at: new Date().toISOString() });
+  } else {
+    // العميل مسكّر التاب حالياً - منجرّب نوصله إشعار Push بدل ما تضيع
+    // الرسالة بصمت (ensureConfigured بترجع false بهدوء لو ما في مفاتيح
+    // VAPID، وsendPush بترجع false لو ما عنده اشتراك أصلاً - مافي مشكلة)
+    await pushService.sendPush(waId, { title: establishmentName || "رسالة جديدة", body: trimmed }).catch(() => {});
+  }
+}
+
+function initWebChat(server) {
+  io = new Server(server, {
+    path: "/socket.io",
+    cors: { origin: process.env.CLIENT_ORIGIN || "*", credentials: true },
+  });
+
+  io.on("connection", (socket) => {
+    socket.on("join", async ({ slug, chatId, viaQr, referralCode, geo } = {}) => {
+      try {
+        const establishment = await Establishment.findOne({ slug, isActive: true });
+        if (!establishment) {
+          socket.emit("join_error", { message: "المنشأة غير موجودة" });
+          return;
+        }
+
+        // لو العميل راجع بنفس الجهاز/المتصفح (chatId محفوظ عنده محلياً من
+        // زيارة سابقة)، منستخدم نفس الـwaId عشان يكمّل نفس محادثته ونفس
+        // رصيد نقاطه - بالظبط متل ما لو رجع يبعت رسالة واتساب من نفس رقمه
+        const waId = isValidWebChatId(chatId) ? chatId : `web_${crypto.randomUUID()}${WEBCHAT_JID_SUFFIX}`;
+
+        socket.data.waId = waId;
+        socket.data.establishmentId = establishment._id.toString();
+        // هل هاد الاتصال جاي فعلياً من مسح QR (رابط فيه ?src=qr، شوف
+        // getQrCode بـwebChat.controller.js)، ولا مجرد فتح عادي (تطبيق
+        // مثبّت PWA، تاب قديم رجع اتفعّل، رابط محفوظ بالمفضلة...)؟ هاي
+        // العلامة بتنمرّر مع كل رسالة جاية من هاد الاتصال (شوف fakeMsg
+        // تحت)، وبيعتمد عليها whatsapp.service.js عشان يقرر يحسب "زيارة
+        // جديدة" فعلاً ولا لأ - شوف isValidQrVisit هناك
+        socket.data.viaQr = Boolean(viaQr);
+        // موقع جغرافي (اختياري، من navigator.geolocation بالمتصفح لو
+        // العميل وافق على الصلاحية) - حماية إضافية ضد نسخ رابط الـQR
+        // الثابت واستخدامه من غير مكان الفرع (شوف isValidQrVisit
+        // بـwhatsapp.service.js). ممكن يتحدّث لاحقاً لو geo وصل متأخر
+        // (شوف client_message تحت)
+        socket.data.geo = geo && typeof geo.lat === "number" && typeof geo.lng === "number" ? geo : null;
+        // كود إحالة اختياري (؟ref=CODE بالرابط - شوف buildWebChatLink
+        // بـreferral.controller.js) - منمرره مع كل رسالة جاية من هاد
+        // الاتصال (fakeMsg._referralCode تحت) عشان whatsapp.service.js
+        // يقدر يربط العميل الجديد بمين أحاله (شوف referralCodeStr هناك)
+        socket.data.referralCode = typeof referralCode === "string" && referralCode.trim() ? referralCode.trim().toUpperCase() : null;
+
+        activeChats.set(waId, { socket, establishmentId: socket.data.establishmentId });
+        whatsappService.registerWebChatSocket(waId, buildAdapter(waId, socket.data.establishmentId));
+
+        // تاريخ المحادثة السابق (لو عميل راجع بنفس الـwaId) - عشان الواجهة
+        // تعرض نفس الرسائل القديمة فوراً بدل ما تبلش فاضية بعد كل ريفرش
+        const history = await WebChatMessage.find({ waId })
+          .sort({ at: 1 })
+          .limit(HISTORY_LIMIT)
+          .lean();
+
+        socket.emit("joined", {
+          chatId: waId,
+          establishmentName: establishment.name,
+          establishmentLogo: establishment.logoUrl,
+          menuPrimaryColor: establishment.menuPrimaryColor,
+          history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, at: m.at })),
+        });
+      } catch (err) {
+        console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
+        socket.emit("join_error", { message: "صار خطأ، جرب تاني" });
+      }
+    });
+
+    socket.on("client_message", async ({ text, silent, geo } = {}) => {
+      const waId = socket.data.waId;
+      if (!waId || !text || !text.trim()) return;
+
+      // لو موقع أحدث وصل مع هاي الرسالة تحديداً (مثلاً كان لسا ما استجاب
+      // navigator.geolocation وقت "join")، منحدّث المخزّن عند الـsocket
+      if (geo && typeof geo.lat === "number" && typeof geo.lng === "number") {
+        socket.data.geo = geo;
+      }
+
+      const fakeMsg = {
+        message: { conversation: text.trim() },
+        key: { remoteJid: waId, fromMe: false },
+        _sock: buildAdapter(waId, socket.data.establishmentId),
+        _isWebChat: true,
+        // بيمرّرها الفرونت إند للرسائل الآلية يلي بترسلها التطبيق نيابة عن
+        // العميل وراء شاشة تحميل (زي رسائل تسجيل الاسم/الرقم وراء "جاري
+        // إنشاء حسابك...") - مش مكتوبة يدوياً وغير ظاهرة بأي محادثة، فما
+        // في داعي لمحاكاة "يكتب الآن..." إلها (شوف reply() بـwhatsapp.service.js)
+        _silent: Boolean(silent),
+        _viaQr: Boolean(socket.data.viaQr),
+        _geo: socket.data.geo || null,
+        _referralCode: socket.data.referralCode || null,
+        _defaultEstablishmentId: socket.data.establishmentId,
+      };
+
+      await saveMessage({ waId, establishmentId: socket.data.establishmentId, from: "me", text: text.trim() });
+
+      try {
+        await whatsappService.handleIncomingMessage(fakeMsg);
+      } catch (err) {
+        console.error(`webChat.service: خطأ أثناء معالجة رسالة ${waId}:`, err.message);
+      }
+    });
+
+    socket.on("disconnect", () => {
+      const waId = socket.data.waId;
+      if (waId) {
+        activeChats.delete(waId);
+        whatsappService.unregisterWebChatSocket(waId);
+      }
+    });
+  });
+
+  console.log("webChat.service: شغّال (Socket.io جاهز لاستقبال شات الويب).");
+}
+
+// بتتنادى من راوت رفع صورة الوجبة (REST عادي، مش socket) بعد ما الملف
+// ينحفظ فعلياً - بتمرر نفس الرسالة الوهمية لنفس منطق الرحلة، مع
+// _webImageUrl بدل ما تنتظر تحميل Baileys (شوف التعديل بـ handlePhotoResponse)
+async function submitMealPhoto({ chatId, establishmentId, imageUrl, tableNumber }) {
+  if (!isValidWebChatId(chatId)) throw new Error("chatId غير صالح");
+
+  const fakeMsg = {
+    message: { conversation: tableNumber || "" },
+    key: { remoteJid: chatId, fromMe: false },
+    _sock: buildAdapter(chatId),
+    _isWebChat: true,
+    _webImageUrl: imageUrl,
+    _defaultEstablishmentId: establishmentId,
+  };
+
+  await whatsappService.handleIncomingMessage(fakeMsg);
+}
+
+module.exports = { initWebChat, submitMealPhoto, isValidWebChatId, sendAdminMessage };

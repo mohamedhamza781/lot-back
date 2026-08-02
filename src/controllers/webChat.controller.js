@@ -1,0 +1,299 @@
+const QRCode = require("qrcode");
+const asyncHandler = require("../utils/asyncHandler");
+const ApiError = require("../utils/ApiError");
+const ApiResponse = require("../utils/ApiResponse");
+const { Establishment, Customer, CustomerProfile, MealPhoto, Coupon, Promotion } = require("../models");
+const webChatService = require("../services/webChat.service");
+const pushService = require("../services/push.service");
+
+// GET /api/web-chat/push/vapid-public-key
+// المفتاح العام يلي الفرونت إند بيحتاجه عشان يشترك بإشعارات Push - نفسه
+// بغض النظر عن المنشأة (مفتاح واحد لكل المنصة)
+const getVapidPublicKey = asyncHandler(async (req, res) => {
+  return ApiResponse(res, 200, { publicKey: pushService.getPublicKey() });
+});
+
+// GET /api/web-chat/:slug/fallback-icon.svg
+// أيقونة احتياطية (مربّع بلون هوية المنشأة + أول حرف من اسمها) - بتنستخدم
+// كأيقونة تثبيت PWA لما المنشأة لسا ما رفعت شعار. مهم لأنه Chrome ما بيعتبر
+// الموقع "قابل للتثبيت" (وبالتالي ما بيطلق beforeinstallprompt أبداً) من
+// غير أيقونات صالحة بالـmanifest - قبل هالإصلاح كان icons: [] لو ما في
+// شعار، يعني زر/إشعار التثبيت ما كان يظهر أبداً لأي منشأة بلا شعار
+const getFallbackIcon = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  const color = establishment.menuPrimaryColor || "#0F5C47";
+  const letter = (establishment.name || "؟").trim().charAt(0);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+    <rect width="512" height="512" fill="${color}" />
+    <text x="256" y="290" font-family="'Segoe UI', 'IBM Plex Sans Arabic', Arial, sans-serif" font-size="240" font-weight="700" fill="#ffffff" text-anchor="middle">${letter}</text>
+  </svg>`;
+
+  res.set("Content-Type", "image/svg+xml");
+  res.set("Cache-Control", "public, max-age=86400");
+  return res.status(200).send(svg);
+});
+
+// GET /api/web-chat/:slug/manifest.json
+// بيان PWA (Web App Manifest) خاص بكل منشأة لحالها - مش ملف ثابت واحد،
+// لأنه المنصة multi-tenant (كل مطعم بشاته الخاص واسمه وشعاره) فما بيصح
+// نستخدم manifest.json ثابت واحد لكل المنشآت. الفرونت إند بيربط هاد
+// الرابط ديناميكياً حسب الـslug الحالي (شوف WebChat.jsx)
+const getManifest = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  const logoAbsoluteUrl = establishment.logoUrl
+    ? establishment.logoUrl.startsWith("http")
+      ? establishment.logoUrl
+      : `${req.protocol}://${req.get("host")}${establishment.logoUrl}`
+    : null;
+
+  // ⚠️ مهم: manifest.json هاد بينجلب من أصل الباك إند (API_ORIGIN)، مش
+  // أصل الفرونت إند - فلو حطينا start_url/scope كمسار نسبي ("/chat/...")،
+  // المتصفح بيحلّهم بالنسبة لأصل الباك إند (غلط)، مش أصل الصفحة الفعلية،
+  // وبيطلع تحذير "start_url ignored, should be same origin as document"
+  // ويرفض التثبيت. لازم نبنيهم كرابط كامل بأصل الفرونت إند صراحة.
+  const frontendOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+
+  // لازم أيقونات صالحة دايماً (192 و512 كحد أدنى) وإلا Chrome ما بيعتبر
+  // الموقع قابل للتثبيت أصلاً وما بيطلق beforeinstallprompt إطلاقاً - لو
+  // ما في شعار مرفوع، منستخدم أيقونة SVG احتياطية مولّدة تلقائياً (فوق)
+  const iconUrl = logoAbsoluteUrl || `${req.protocol}://${req.get("host")}/api/web-chat/${establishment.slug}/fallback-icon.svg`;
+  const iconType = logoAbsoluteUrl ? "image/png" : "image/svg+xml";
+
+  const manifest = {
+    name: `مجتمع ${establishment.name}`,
+    short_name: establishment.name,
+    start_url: `${frontendOrigin}/chat/${establishment.slug}`,
+    scope: `${frontendOrigin}/chat/${establishment.slug}`,
+    display: "standalone",
+    background_color: "#F0F2F5",
+    theme_color: establishment.menuPrimaryColor || "#0F5C47",
+    dir: "rtl",
+    lang: "ar",
+    icons: [
+      { src: iconUrl, sizes: "192x192", type: iconType, purpose: "any maskable" },
+      { src: iconUrl, sizes: "512x512", type: iconType, purpose: "any maskable" },
+    ],
+  };
+
+  res.set("Content-Type", "application/manifest+json");
+  return res.status(200).json(manifest);
+});
+const subscribePush = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  const { chatId, subscription } = req.body;
+  if (!webChatService.isValidWebChatId(chatId)) throw new ApiError(400, "chatId غير صالح");
+  if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+    throw new ApiError(400, "بيانات الاشتراك غير مكتملة");
+  }
+
+  await pushService.saveSubscription({ waId: chatId, establishmentId: establishment._id, subscription });
+  return ApiResponse(res, 200, null, "تم تفعيل الإشعارات");
+});
+
+// GET /api/web-chat/:slug/info?chatId=web_xxx@webchat (chatId اختياري)
+// بيانات خفيفة لصفحة الترحيب (قبل ما نفتح أي اتصال socket.io إطلاقاً) -
+// الاسم، الشعار، ونص "نبذة عنا". نص العروض (promoText) بيتفلتر حسب
+// الاستهداف يلي صاحب المنشأة حدده بالداشبورد: "all" بيظهر لأي زائر (حتى
+// لو لسا مش مسجّل)، "selected" بيظهر بس لو الـchatId المرسل يعود لعميل
+// موجود ضمن قائمة العملاء المستهدفين - غير هيك منرجّع نص فاضي
+const getInfo = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  let promoText = establishment.promoText || "";
+  if (promoText && establishment.promoTextAudience === "selected") {
+    const { chatId } = req.query;
+    let matches = false;
+    if (chatId && webChatService.isValidWebChatId(chatId)) {
+      const customer = await Customer.findOne({ waId: chatId }).select("_id");
+      if (customer) {
+        matches = (establishment.promoTextCustomerIds || []).some((id) => id.toString() === customer._id.toString());
+      }
+    }
+    if (!matches) promoText = "";
+  }
+
+  // الإعلانات/العروض (بانرات مصوّرة) يلي صاحب المنشأة رفعها من صفحة
+  // "الإعلانات والعروض" بالداشبورد - نفس المنطق بالضبط يلي بيستخدمه المنيو
+  // العام (publicMenu.controller.js): مفعّلة + جوا مدة سريانها لو محددة،
+  // مرتبة حسب الترتيب يلي صاحب المنشأة حدده
+  const now = new Date();
+  const promotionDocs = await Promotion.find({
+    establishmentId: establishment._id,
+    isActive: true,
+    $and: [
+      { $or: [{ startDate: null }, { startDate: { $lte: now } }] },
+      { $or: [{ endDate: null }, { endDate: { $gte: now } }] },
+    ],
+  }).sort({ order: 1, createdAt: -1 });
+
+  const promotions = promotionDocs.map((p) => ({
+    id: p._id,
+    title: p.title,
+    description: p.description,
+    badgeText: p.badgeText,
+    imageUrl: p.imageUrl,
+    linkUrl: p.linkUrl,
+  }));
+
+  return ApiResponse(res, 200, {
+    name: establishment.name,
+    logoUrl: establishment.logoUrl,
+    aboutText: establishment.aboutText || "",
+    promoText,
+    promotions,
+    menuPrimaryColor: establishment.menuPrimaryColor,
+  });
+});
+
+// GET /api/web-chat/:slug/account?chatId=web_xxx@webchat
+// بترجع بيانات "حسابي" لعميل شات الويب - اسمه ورقمه، نقاطه، صور الوجبات
+// يلي رفعها، وكوبوناته (الشخصية + العامة النشطة). ما في أي auth هون -
+// نفس فلسفة راوتات المنيو العام، العميل بيوصلها بس بمعرفة chatId تبعه
+const getAccount = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  const { chatId } = req.query;
+  if (!webChatService.isValidWebChatId(chatId)) throw new ApiError(400, "chatId غير صالح");
+
+  const customer = await Customer.findOne({ waId: chatId });
+  if (!customer) {
+    // لسا ما سجّل (ما بعتش اسمه/رقمه لحد هلق) - نرجّع بيانات فاضية بدل خطأ،
+    // عشان الواجهة تقدر تعرض حالة "لسا ما في بيانات" بشكل طبيعي
+    return ApiResponse(res, 200, {
+      registered: false,
+      customer: null,
+      profile: null,
+      photos: [],
+      coupons: [],
+    });
+  }
+
+  const [profile, photos, coupons] = await Promise.all([
+    CustomerProfile.findOne({ customerId: customer._id, establishmentId: establishment._id }),
+    MealPhoto.find({ customerId: customer._id, establishmentId: establishment._id }).sort({ createdAt: -1 }).limit(30),
+    Coupon.find({
+      establishmentId: establishment._id,
+      isActive: true,
+      $or: [{ customerId: customer._id }, { customerId: null }],
+    }).sort({ expiresAt: 1 }),
+  ]);
+
+  return ApiResponse(res, 200, {
+    registered: true,
+    customer: { name: customer.name, phone: customer.phone, avatarUrl: customer.avatarUrl || null },
+    profile: profile
+      ? {
+          pointsBalance: profile.pointsBalance || 0,
+          totalPointsEarned: profile.totalPointsEarned || 0,
+          visitsCount: profile.visitsCount || 0,
+          tier: profile.tier,
+        }
+      : null,
+    photos: photos.map((p) => ({
+      id: p._id,
+      imageUrl: p.imageUrl,
+      mealName: p.mealName,
+      pointsAwarded: p.pointsAwarded,
+      createdAt: p.createdAt,
+    })),
+    coupons: coupons.map((c) => ({
+      id: c._id,
+      code: c.code,
+      description: c.description,
+      discountType: c.discountType,
+      discountValue: c.discountValue,
+      minPurchase: c.minPurchase,
+      expiresAt: c.expiresAt,
+      isPersonal: Boolean(c.customerId),
+      isValidNow: c.isValidNow(),
+      partnerName: c.partnerName || "",
+      partnerAddress: c.partnerAddress || "",
+    })),
+  });
+});
+
+// GET /api/web-chat/:slug/qr-code
+// بترجّع صورة QR (data URL) بترمّز رابط شات الويب مع علامة "src=qr" -
+// هاي العلامة هي يلي بتفرّق بين "مسح QR فعلي بالمطعم" و"فتح التطبيق
+// المثبّت / رجوع لتاب قديم / رابط محفوظ بالمفضلة" (شوف isValidQrVisit
+// بـwhatsapp.service.js لتفاصيل ليش هاد مهم لحساب الزيارات صح).
+// العميل لازم يمسح هاد الـQR (المطبوع بالمطعم) عشان أي زيارة (الأولى أو
+// المتكررة) تنحسب فعلياً بالنظام؛ فتح الشات من غيره (تطبيق مثبّت، تاب
+// قديم...) بيفتح المحادثة عادي بس ما بيسجّل زيارة جديدة ولا نقاط.
+const getQrCode = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  const frontendOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+  const checkinUrl = `${frontendOrigin}/chat/${establishment.slug}?src=qr`;
+
+  const qrDataUrl = await QRCode.toDataURL(checkinUrl, {
+    width: 480,
+    margin: 2,
+    color: { dark: "#111827", light: "#FFFFFF" },
+  });
+
+  return ApiResponse(res, 200, { qrDataUrl, checkinUrl });
+});
+
+// POST /api/web-chat/:slug/photo   (form-data: image + chatId + tableNumber اختياري)
+// بتستخدم لما العميل يرفع صورة الوجبة من واجهة شات الويب - بديل REST بسيط
+// عن استقبال ملفات ثنائية عبر socket.io (أعقد بدون فايدة حقيقية هون)
+const submitMealPhoto = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  if (!req.file) throw new ApiError(400, "لازم ترفق صورة");
+
+  const { chatId, tableNumber } = req.body;
+  if (!chatId) throw new ApiError(400, "chatId مطلوب");
+
+  const imageUrl = `/uploads/meal-photos/${req.file.filename}`;
+
+  await webChatService.submitMealPhoto({
+    chatId,
+    establishmentId: establishment._id.toString(),
+    imageUrl,
+    tableNumber,
+  });
+
+  return ApiResponse(res, 200, { imageUrl }, "تم رفع الصورة");
+});
+
+// POST /api/web-chat/:slug/avatar   (form-data: image + chatId)
+// بترفع صورة بروفايل العميل من تبويب "حسابي" - بديل عن صورة الوجبة، ما
+// بتاخذ نقاط ولا بتدخل بمنطق رحلة البوت إطلاقاً، بس تحديث بسيط على العميل
+const uploadAvatar = asyncHandler(async (req, res) => {
+  if (!req.file) throw new ApiError(400, "لازم ترفق صورة");
+
+  const { chatId } = req.body;
+  if (!webChatService.isValidWebChatId(chatId)) throw new ApiError(400, "chatId غير صالح");
+
+  const customer = await Customer.findOne({ waId: chatId });
+  if (!customer) throw new ApiError(404, "لسا ما في حساب مسجّل لهاد الشات");
+
+  customer.avatarUrl = `/uploads/meal-photos/${req.file.filename}`;
+  await customer.save();
+
+  return ApiResponse(res, 200, { avatarUrl: customer.avatarUrl }, "تم تحديث صورة البروفايل");
+});
+
+module.exports = {
+  submitMealPhoto,
+  getAccount,
+  getInfo,
+  uploadAvatar,
+  getVapidPublicKey,
+  subscribePush,
+  getManifest,
+  getFallbackIcon,
+  getQrCode,
+};

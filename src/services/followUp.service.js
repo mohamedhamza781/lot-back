@@ -1,0 +1,403 @@
+// خدمة جدولة رسائل المتابعة التلقائية برحلة العميل عبر بوت الواتساب.
+// الرحلة الكاملة (حسب القالب المعتمد):
+//   1) ترحيب + طلب الاسم (فوري، بملف whatsapp.service.js مباشرة)
+//   2) تأكيد التسجيل + كود العضوية + نقاط التسجيل (فوري)
+//   3) طلب صورة الوجبة فقط (بعد PHOTO_REQUEST_DELAY_MS) - ما عاد فيه طلب
+//      اسم الأكلة من العميل
+//   4) شكر + نقاط الصورة (فوري بعد ما يبعت الصورة - مش مجدول)
+//   4.5) تحليل اسم/تصنيف الأكلة بالذكاء الاصطناعي بالخلفية (بعد
+//        MEAL_NAME_AI_FALLBACK_DELAY_MS من استلام الصورة) - لأغراض
+//        التحليلات فقط (أكثر الوجبات طلباً)، بدون ما نسأل العميل أو نستنى
+//        رد منه
+//   5) طلب تقييم/رأي بالتجربة (بعد RATING_REQUEST_DELAY_MS من الصورة)
+//   6) سؤال "هل انتهت زيارتك؟" (بعد VISIT_END_CHECK_DELAY_MS من التقييم)
+//   7) ملخص الزيارة النهائي (فوري بعد ما يأكد العميل إنه خلص)
+//
+// ✅ رجّعنا القيم لواقعية (بعد ما رقم البوت اتحظر من واتساب أثناء التجريب -
+// الإيقاع السريع يلي كان قبل هيك (رسالة كل دقيقة، فحص كل 15 ثانية، تذكير
+// كل دقيقة لـ 5 مرات) نمط كلاسيكي لسلوك بوت/سبام بنظر أنظمة كشف واتساب،
+// وهاد على الأغلب كان من أسباب الحظر. لازم أي رقم جديد يشتغل بإيقاع قريب
+// من إيقاع إنسان حقيقي بيرد على رسائل، مش رسالة كل دقيقة بالضبط.
+const PHOTO_REQUEST_DELAY_MS = 15 * 60 * 1000; // 15 دقيقة
+const MEAL_NAME_AI_FALLBACK_DELAY_MS = 20 * 1000; // 20 ثانية - ما عاد فيه انتظار رد عميل، الذكاء الاصطناعي بيحلل الصورة مباشرة بعد شوي من استلامها
+const RATING_REQUEST_DELAY_MS = 20 * 60 * 1000; // 20 دقيقة
+const VISIT_END_CHECK_DELAY_MS = 20 * 60 * 1000; // 20 دقيقة
+
+// تذكير "لسا ما جاوبت" - لو العميل وقف بمنتصف أي خطوة (ما رد على آخر سؤال
+// من البوت) لمدة أطول من هاي المهلة، البوت بيعيد بعتلها نفس رسالته
+// الأصلية بالحرف (تذكير)، وبيضل يكررها لحد ما يرد - مش بيعدي
+// عالسؤال يلي بعده أبداً لحد ما يجاوب على هاد وحده.
+const STALL_REMINDER_DELAY_MS = 15 * 60 * 1000; // 15 دقيقة بين كل تذكير وإلي بعده
+
+// أقصى عدد مرات نكرر فيها نفس التذكير قبل ما نستسلم ونوقف - حماية من إنه
+// نظل نبعت لنفس الرقم للأبد لو حظر البوت أو تجاهله تماماً (سلوك زي هيك
+// شبيه بالسبام من ناحية واتساب وممكن يعرّض الحساب لتقييد إضافي)
+const MAX_STALL_REPEATS = 3;
+
+const CHECK_INTERVAL_MS = 60 * 1000; // نفحص كل دقيقة شو المستحق يترسل
+
+// بتضيف تفاوت عشوائي (± النسبة المحددة) لأي مهلة زمنية - عشان مع ٢٠٠
+// زائر باليوم ما يصير عندنا مئات الرسائل بتتبعت بفاصل ثابت طابقي (15:00
+// دقيقة بالظبط، 20:00 دقيقة بالظبط...) لكل عميل، وهاد نمط رتيب جداً
+// وسهل الاكتشاف آلياً. كل عميل هلق بياخذ توقيت مختلف شوي عن الثاني.
+function withJitter(baseMs, pct = 0.2) {
+  const delta = baseMs * pct;
+  return Math.round(baseMs + (Math.random() * 2 - 1) * delta);
+}
+
+// إعادة محاولة إرسال متابعة فشلت مرة (شوف الشرح جنب catch بـ processDueFollowUps)
+const MAX_SEND_RETRIES = 3;
+const SEND_RETRY_DELAY_MS = 30 * 1000; // 30 ثانية بين كل محاولة وإلي بعدها
+
+let intervalHandle = null;
+let sendMessageFn = null; // بتتحقن من whatsapp.service.js عشان نتفادى circular require
+
+function configure({ sendMessage }) {
+  sendMessageFn = sendMessage;
+}
+
+// بتتنادى بعد ما نبعت رسالة تأكيد التسجيل (جديد أو رجوع) - بتجدول طلب صورة الوجبة
+async function schedulePhotoRequest({ customerId, establishmentId, waId }) {
+  const { VisitFollowUp } = require("../models");
+  const scheduledAt = new Date(Date.now() + withJitter(PHOTO_REQUEST_DELAY_MS));
+  await VisitFollowUp.create({
+    customerId,
+    establishmentId,
+    waId,
+    type: "meal_photo_request",
+    scheduledAt,
+  });
+  console.log(`followUp.service: جدولت طلب صورة الوجبة لـ ${waId} الساعة ${scheduledAt.toLocaleTimeString("ar")}`);
+}
+
+// بتتنادى فوراً بعد ما نستلم صورة الوجبة ونسأل عن اسمها - بتجدول التخمين
+// الاحتياطي بالذكاء الاصطناعي لو العميل ما رد خلال المهلة
+async function scheduleMealNameFallback({ customerId, establishmentId, waId, mealPhotoId }) {
+  const { VisitFollowUp } = require("../models");
+  await VisitFollowUp.create({
+    customerId,
+    establishmentId,
+    waId,
+    type: "meal_name_ai_fallback",
+    mealPhotoId,
+    scheduledAt: new Date(Date.now() + withJitter(MEAL_NAME_AI_FALLBACK_DELAY_MS)),
+  });
+}
+
+// بتتنادى لما العميل يرد باسم الأكلة بنفسه - بتلغي أي تخمين AI مجدول لسا
+// معلّق، عشان ما نبعتله رسالة تقييم مرتين أو نستبدل اسمه باسم AI بالغلط
+async function cancelPendingMealNameFallback(waId) {
+  const { VisitFollowUp } = require("../models");
+  await VisitFollowUp.updateMany(
+    { waId, type: "meal_name_ai_fallback", status: "pending" },
+    { $set: { status: "cancelled" } }
+  );
+}
+
+// بتتنادى بعد ما ياخد اسم الأكلة (من العميل أو AI) - بتجدول طلب التقييم
+async function scheduleRatingRequest({ customerId, establishmentId, waId }) {
+  const { VisitFollowUp } = require("../models");
+  await VisitFollowUp.create({
+    customerId,
+    establishmentId,
+    waId,
+    type: "rating_request",
+    scheduledAt: new Date(Date.now() + withJitter(RATING_REQUEST_DELAY_MS)),
+  });
+}
+
+// بتتنادى بعد ما نستلم التقييم - بتجدول سؤال "هل انتهت زيارتك؟"
+async function scheduleVisitEndCheck({ customerId, establishmentId, waId }) {
+  const { VisitFollowUp } = require("../models");
+  await VisitFollowUp.create({
+    customerId,
+    establishmentId,
+    waId,
+    type: "visit_end_check",
+    scheduledAt: new Date(Date.now() + withJitter(VISIT_END_CHECK_DELAY_MS)),
+  });
+}
+
+// بتتنادى كل مرة نسأل فيها العميل سؤال وننتظر رده (أي حالة awaiting_*) -
+// بتجدول تذكير لطيف لو ضل واقف بدون رد لمدة STALL_REMINDER_DELAY_MS.
+// "state" هون هو حالة الجلسة (awaiting_name، awaيting_photo...) عشان نعرف
+// وقت التنفيذ شو بالضبط لازم نذكّره فيه.
+// "repeatCount" بيعد كم مرة تكرر هاد التذكير لحد هلق - عشان نوقف نهائياً
+// بعد MAX_STALL_REPEATS مرة ولا نضل نزعج نفس الرقم للأبد لو ما رد خالص
+// (نفس نمط السلوك يلي واتساب بيشوفه سبام/إزعاج ويقيّد الحساب على أساسه)
+async function scheduleStallReminder({ customerId, establishmentId, waId, state, message, repeatCount = 0 }) {
+  if (repeatCount >= MAX_STALL_REPEATS) return; // بلّشنا نكفي - ما منزعجه أكتر
+
+  const { VisitFollowUp } = require("../models");
+  // منشيل أي تذكير معلّق سابق لنفس الرقم قبل ما نجدول واحد جديد - عشان ما
+  // يتراكموا فوق بعض لو انتقل العميل من سؤال لسؤال بسرعة
+  await VisitFollowUp.updateMany(
+    { waId, type: "stall_reminder", status: "pending" },
+    { $set: { status: "cancelled" } }
+  );
+  await VisitFollowUp.create({
+    customerId,
+    establishmentId,
+    waId,
+    type: "stall_reminder",
+    stallState: state,
+    stallMessage: message,
+    stallRepeatCount: repeatCount,
+    scheduledAt: new Date(Date.now() + withJitter(STALL_REMINDER_DELAY_MS)),
+  });
+}
+
+// بتتنادى فور ما العميل يرد (بشكل صحيح) على أي سؤال معلّق - بتلغي أي
+// تذكير "لسا ما جاوبت" مجدول إله، عشان ما يوصله تذكير على سؤال خلص
+// جاوب عليه أصلاً
+async function cancelPendingStallReminder(waId) {
+  const { VisitFollowUp } = require("../models");
+  await VisitFollowUp.updateMany(
+    { waId, type: "stall_reminder", status: "pending" },
+    { $set: { status: "cancelled" } }
+  );
+}
+
+const MESSAGES = {
+  meal_photo_request: ({ customerName, estName }) =>
+    `${customerName} 🌿✨ \n` +
+    `على الأكيد قمتم بـ اختيار *الوجبة*\n\n` +
+    `لزيادة عدد نقاطكم في \n` +
+    `المجتمع شاركنــــــا 👇🏻\n\n` +
+    `* صورة الوجبة  🌮 \n\n` +
+    `*ملاحظة*\n` +
+    `كـل ما كانت الصورة احترافية أكثر وتبرز تفاصيــــل وجــمال \n` +
+    `الوجبــــة تزيد من فرصـــــــــة حصولكم على *نقاط أعلى* \n\n\n` +
+    `في انتظار الصورة لا تنسى \n` +
+    `صورة مميزة يعني نقاط *أعلى وأكثر*`,
+  rating_request: ({ customerName }) =>
+    `${customerName} 🌿🌹 \n` +
+    `لضمان تجربة فاعلة وحقيقة \n` +
+    `أخبرنا كيف كانت تجربتكــــ\n` +
+    `اليوم ؟! \n\n\n` +
+    `* هل هُناك أي ملاحظات \n` +
+    `* هل هُناك أي شـــــكاوي\n` +
+    `* هل هُناك أي مـقترحات \n\n\n` +
+    `شاكرين لكم وقتكم الثمين لكن مشاركتكم مهمة\n` +
+    `*لضمان جودة أعلى وخدمــة أفضل*`,
+  visit_end_check: ({ customerName, estName }) =>
+    `${customerName} !،.\n` +
+    `هل انتهت زيارتكـ لمطعم \n` +
+    `${estName} لهذا اليوم؟! \n\n` +
+    `أخبرني فور إنتهاء الزيارة\n` +
+    `بكلمة *نعم* 🌹🫡`,
+};
+
+const STATE_BY_TYPE = {
+  meal_photo_request: "awaiting_photo",
+  rating_request: "awaiting_rating",
+  visit_end_check: "awaiting_visit_end",
+};
+
+// معالجة خاصة لنوع "meal_name_ai_fallback" - مش رسالة نصية ثابتة زي الباقي،
+// لازم يحلل الصورة فعلياً بالذكاء الاصطناعي، يحفظ النتيجة، وبعدين يكمل
+// الرحلة (طلب التقييم) وكأنه العميل جاوب
+async function processMealNameAiFallback(followUp) {
+  const { MealPhoto, WhatsAppSession } = require("../models");
+  const aiService = require("./ai.service");
+  const fs = require("fs");
+  const path = require("path");
+
+  const mealPhoto = followUp.mealPhotoId ? await MealPhoto.findById(followUp.mealPhotoId) : null;
+
+  // لو العميل كان جاوب أصلاً (السباق بين رده والمهلة)، منتجاهل هاد التخمين
+  if (!mealPhoto || mealPhoto.mealName) {
+    await require("../models").VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "cancelled" } });
+    return;
+  }
+
+  try {
+    const filename = path.basename(mealPhoto.imageUrl);
+    const filePath = path.join(__dirname, "..", "..", "uploads", "meal-photos", filename);
+    const buffer = fs.readFileSync(filePath);
+    const ext = path.extname(filename).replace(".", "") || "jpeg";
+    const mimetype = `image/${ext === "jpg" ? "jpeg" : ext}`;
+
+    const guess = await aiService.guessMealFromImage(buffer.toString("base64"), mimetype);
+
+    mealPhoto.mealName = guess?.name || "غير محدد";
+    mealPhoto.mealCategory = guess?.category || "أخرى";
+    mealPhoto.mealNameSource = "ai";
+    await mealPhoto.save();
+  } catch (err) {
+    console.error("followUp.service: فشل تخمين اسم الأكلة بالذكاء الاصطناعي:", err.message);
+    mealPhoto.mealName = mealPhoto.mealName || "غير محدد";
+    mealPhoto.mealNameSource = mealPhoto.mealNameSource || "ai";
+    await mealPhoto.save();
+  }
+
+  // منكمل الرحلة تلقائياً (زي لو العميل جاوب) - نجدول طلب التقييم
+  await scheduleRatingRequest({
+    customerId: followUp.customerId,
+    establishmentId: followUp.establishmentId,
+    waId: followUp.waId,
+  });
+
+  await WhatsAppSession.findOneAndUpdate(
+    { waId: followUp.waId },
+    { waId: followUp.waId, establishmentId: followUp.establishmentId, state: "idle", lastMessageAt: new Date() },
+    { upsert: true }
+  );
+}
+
+async function processDueFollowUps() {
+  const { VisitFollowUp, WhatsAppSession, Customer, Establishment } = require("../models");
+
+  const due = await VisitFollowUp.find({
+    status: "pending",
+    scheduledAt: { $lte: new Date() },
+  }).limit(50); // حماية بسيطة لو تراكم عدد كبير دفعة وحدة
+
+  if (due.length > 0) {
+    console.log(`followUp.service: لقيت ${due.length} متابعة مستحقة (${due.map((f) => f.type).join(", ")})`);
+  }
+
+  for (const followUp of due) {
+    try {
+      if (followUp.type === "meal_name_ai_fallback") {
+        await processMealNameAiFallback(followUp);
+        await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
+        continue;
+      }
+
+      if (followUp.type === "stall_reminder") {
+        // منبعت نفس رسالة البوت الأصلية بالحرف (تذكير) بس لو العميل لسا
+        // فعلياً واقف بنفس السؤال (ما رد ولا تغيّرت حالة جلسته من وقت ما
+        // جدولنا التذكير) - وبعدها منجدول تذكير تاني بعد دقيقة، لحد أقصى
+        // MAX_STALL_REPEATS مرة (مش للأبد - حماية من سلوك يشبه السبام)
+        const session = await WhatsAppSession.findOne({ waId: followUp.waId });
+        if (session && session.state === followUp.stallState && followUp.stallMessage) {
+          const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
+          if (nextRepeatCount >= MAX_STALL_REPEATS) {
+            // 🩹 وصلنا أقصى عدد تذكيرات وما رد - منستسلم من التذكير (زي
+            // قبل)، بس كمان لازم نصفّر حالة الجلسة لـ idle. لو ما صفّرناها،
+            // أي رسالة جديدة توصل من هاد الرقم بعد هيك (حتى لو مسح QR من
+            // الأول بعد أيام) بتضل تتفسر غلط على أساس هاي الحالة القديمة
+            // (مثلاً يترد عليه "ابعت رقمك" بدل ما ترحب فيه من جديد ويسأله
+            // اسمه) - وهاد بالظبط السبب يلي كان عم يعلّق الجلسات للأبد.
+            session.state = "idle";
+            session.establishmentId = null;
+            session.pendingName = null;
+            session.pendingReferralCode = null;
+            await session.save();
+          } else {
+            await sendMessageFn(followUp.waId, followUp.stallMessage, followUp.establishmentId);
+            await scheduleStallReminder({
+              customerId: followUp.customerId,
+              establishmentId: followUp.establishmentId,
+              waId: followUp.waId,
+              state: followUp.stallState,
+              message: followUp.stallMessage,
+              repeatCount: nextRepeatCount,
+            });
+          }
+        }
+        await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
+        continue;
+      }
+
+      const buildMessage = MESSAGES[followUp.type];
+      if (!buildMessage) throw new Error(`نوع متابعة غير معروف: ${followUp.type}`);
+
+      const [customer, establishment] = await Promise.all([
+        Customer.findById(followUp.customerId),
+        Establishment.findById(followUp.establishmentId),
+      ]);
+      const text = buildMessage({
+        customerName: customer?.name || "",
+        estName: establishment?.name || "",
+      });
+
+      await sendMessageFn(followUp.waId, text, followUp.establishmentId);
+
+      await WhatsAppSession.findOneAndUpdate(
+        { waId: followUp.waId },
+        {
+          waId: followUp.waId,
+          establishmentId: followUp.establishmentId,
+          state: STATE_BY_TYPE[followUp.type],
+          lastMessageAt: new Date(),
+        },
+        { upsert: true }
+      );
+
+      // منجدول تذكير "لسا ما جاوبت" لهاد السؤال الجديد يلي لسا بعتناه،
+      // نفس ما بنعمل مع أي سؤال awaiting_* تاني
+      await scheduleStallReminder({
+        customerId: followUp.customerId,
+        establishmentId: followUp.establishmentId,
+        waId: followUp.waId,
+        state: STATE_BY_TYPE[followUp.type],
+        message: text,
+      });
+
+      // منستخدم updateOne المباشر (مش followUp.save()) عشان نتفادى إعادة
+      // التحقق من صحة كامل المستند - سجلات قديمة من نظام سابق (قبل ما نبدّل
+      // أنواع المتابعة) ممكن يكون فيها قيمة "type" ماعادت مسموحة بالـ enum
+      // الحالي، وlave() كانت بترفض الحفظ بصمت وتخليها عالقة للأبد.
+      await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
+    } catch (err) {
+      console.error(
+        "\n🔴🔴🔴 followUp.service: فشل إرسال متابعة 🔴🔴🔴\n" +
+          `النوع: ${followUp.type} | المعرّف: ${followUp._id.toString()} | waId: ${followUp.waId}\n` +
+          `الرسالة: ${err.message}\n${err.stack}\n`
+      );
+
+      // 🩹 إعادة محاولة تلقائية: أغلب الفشل هون سببه انقطاع مؤقت باتصال
+      // واتساب (Baileys بيرجع يتصل لحاله خلال ثواني)، مش خطأ دائم. قبل هيك
+      // كنا نعتبرها "failed" نهائياً من أول محاولة فاشلة وحدة - يعني لو
+      // انقطع الاتصال بالثانية يلي كانت مجدولة فيها رسالة (مثلاً طلب صورة
+      // الوجبة)، العميل ما كان رح يوصله أي متابعة بعدها إطلاقاً لبقية
+      // رحلته. هلق منعيد المحاولة كل 30 ثانية لغاية MAX_SEND_RETRIES مرة
+      // قبل ما نستسلم فعلياً ونعلّمها "failed".
+      const nextRetryCount = (followUp.retryCount || 0) + 1;
+      if (nextRetryCount <= MAX_SEND_RETRIES) {
+        await VisitFollowUp.updateOne(
+          { _id: followUp._id },
+          { $set: { retryCount: nextRetryCount, scheduledAt: new Date(Date.now() + SEND_RETRY_DELAY_MS) } }
+        ).catch((e) => console.error("followUp.service: فشل حتى جدولة إعادة المحاولة:", e.message));
+      } else {
+        await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "failed" } }).catch((e) =>
+          console.error("followUp.service: فشل حتى تحديث حالة الفشل:", e.message)
+        );
+      }
+    }
+  }
+}
+
+function startFollowUpScheduler() {
+  if (intervalHandle) return; // شغّال أصلاً
+  intervalHandle = setInterval(() => {
+    processDueFollowUps().catch((err) =>
+      console.error("followUp.service: خطأ أثناء فحص المتابعات المستحقة:", err.message)
+    );
+  }, CHECK_INTERVAL_MS);
+  console.log(`followUp scheduler: شغّال، بيفحص كل ${CHECK_INTERVAL_MS / 1000} ثانية.`);
+}
+
+function stopFollowUpScheduler() {
+  if (intervalHandle) {
+    clearInterval(intervalHandle);
+    intervalHandle = null;
+  }
+}
+
+module.exports = {
+  configure,
+  schedulePhotoRequest,
+  scheduleMealNameFallback,
+  cancelPendingMealNameFallback,
+  scheduleRatingRequest,
+  scheduleVisitEndCheck,
+  scheduleStallReminder,
+  cancelPendingStallReminder,
+  startFollowUpScheduler,
+  stopFollowUpScheduler,
+  processDueFollowUps,
+  MESSAGES,
+};
