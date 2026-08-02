@@ -16,7 +16,7 @@
 
 const crypto = require("crypto");
 const { Server } = require("socket.io");
-const { Establishment, WebChatMessage } = require("../models");
+const { Establishment, WebChatMessage, Customer } = require("../models");
 const whatsappService = require("./whatsapp.service");
 const pushService = require("./push.service");
 
@@ -109,7 +109,8 @@ function initWebChat(server) {
         // لو العميل راجع بنفس الجهاز/المتصفح (chatId محفوظ عنده محلياً من
         // زيارة سابقة)، منستخدم نفس الـwaId عشان يكمّل نفس محادثته ونفس
         // رصيد نقاطه - بالظبط متل ما لو رجع يبعت رسالة واتساب من نفس رقمه
-        const waId = isValidWebChatId(chatId) ? chatId : `web_${crypto.randomUUID()}${WEBCHAT_JID_SUFFIX}`;
+        const isReturningChatId = isValidWebChatId(chatId);
+        const waId = isReturningChatId ? chatId : `web_${crypto.randomUUID()}${WEBCHAT_JID_SUFFIX}`;
 
         socket.data.waId = waId;
         socket.data.establishmentId = establishment._id.toString();
@@ -142,12 +143,21 @@ function initWebChat(server) {
           .limit(HISTORY_LIMIT)
           .lean();
 
+        // لو هاد الـwaId جاي من جلسة محفوظة سابقاً (مش تسجيل جديد لسا
+        // شغّال)، بس حساب العميل نفسه مش موجود ولا بقاعدة البيانات (مثلاً
+        // صاحب المنشأة حذفه من صفحة "العملاء" بالداشبورد) - لازم نعلّم
+        // الفرونت إند إنه يصفّر حالته المحلية بالكامل ويعامله كزائر جديد
+        // كلياً (شوف customerExists بـWebChat.jsx)، بدل ما يضل عالق بحالة
+        // "مسجّل" وهمية ما إلها حساب فعلي وراها
+        const customerExists = isReturningChatId ? Boolean(await Customer.exists({ waId })) : true;
+
         socket.emit("joined", {
           chatId: waId,
           establishmentName: establishment.name,
           establishmentLogo: establishment.logoUrl,
           menuPrimaryColor: establishment.menuPrimaryColor,
           history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, at: m.at })),
+          customerExists,
         });
       } catch (err) {
         console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
