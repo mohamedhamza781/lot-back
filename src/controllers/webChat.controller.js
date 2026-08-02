@@ -89,7 +89,10 @@ const getManifest = asyncHandler(async (req, res) => {
     scope: `${frontendOrigin}/chat/${establishment.slug}`,
     display: "standalone",
     background_color: "#F0F2F5",
-    theme_color: establishment.menuPrimaryColor || "#0F5C47",
+    // كان قبل مربوط بلون هوية المنشأة (menuPrimaryColor) - بيلوّن شريط
+    // الحالة بالتطبيق المثبّت (standalone) بنفس لون المنشأة. اتطلب إزالته
+    // (نفس الطلب لشريط المتصفح بـWebChat.jsx) - هلق ثابت أبيض
+    theme_color: "#ffffff",
     dir: "rtl",
     lang: "ar",
     icons: [
