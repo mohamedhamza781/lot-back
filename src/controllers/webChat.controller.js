@@ -80,7 +80,20 @@ const getManifest = asyncHandler(async (req, res) => {
   // الموقع قابل للتثبيت أصلاً وما بيطلق beforeinstallprompt إطلاقاً - لو
   // ما في شعار مرفوع، منستخدم أيقونة SVG احتياطية مولّدة تلقائياً (فوق)
   const iconUrl = logoAbsoluteUrl || `${req.protocol}://${req.get("host")}/api/web-chat/${establishment.slug}/fallback-icon.svg`;
-  const iconType = logoAbsoluteUrl ? "image/png" : "image/svg+xml";
+
+  // صيغة الشعار الفعلية مش دايماً PNG (ممكن يكون JPEG/WebP/GIF - شوف
+  // upload.middleware.js) - لازم نحدد النوع الصح حسب امتداد الملف
+  // الحقيقي، وإلا بعض المتصفحات بترفض الأيقونة لو النوع المعلن ما يطابق
+  // محتوى الملف الفعلي
+  function detectImageMimeType(url) {
+    const ext = (url.split("?")[0].split(".").pop() || "").toLowerCase();
+    if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+    if (ext === "webp") return "image/webp";
+    if (ext === "gif") return "image/gif";
+    if (ext === "svg") return "image/svg+xml";
+    return "image/png"; // png أو أي امتداد غير معروف - افتراضي معقول
+  }
+  const iconType = logoAbsoluteUrl ? detectImageMimeType(logoAbsoluteUrl) : "image/svg+xml";
 
   const manifest = {
     name: `مجتمع ${establishment.name}`,
