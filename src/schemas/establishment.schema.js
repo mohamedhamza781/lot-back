@@ -62,6 +62,7 @@ const updateEstablishmentSchema = z.object({
       logoUrl: z.string().trim().max(500).nullable(),
       menuPrimaryColor: hexColor.nullable(),
       aboutText: z.string().trim().max(2000),
+      deliveryWhatsAppNumber: z.string().trim().max(20),
       promoText: z.string().trim().max(2000),
       promoTextAudience: z.enum(["all", "selected"]),
       promoTextCustomerIds: z.array(objectId).max(5000),

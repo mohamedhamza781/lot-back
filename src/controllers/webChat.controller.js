@@ -168,6 +168,7 @@ const getInfo = asyncHandler(async (req, res) => {
     name: establishment.name,
     logoUrl: establishment.logoUrl,
     aboutText: establishment.aboutText || "",
+    deliveryWhatsAppNumber: establishment.deliveryWhatsAppNumber || "",
     promoText,
     promotions,
     menuPrimaryColor: establishment.menuPrimaryColor,
@@ -217,6 +218,8 @@ const getAccount = asyncHandler(async (req, res) => {
           totalPointsEarned: profile.totalPointsEarned || 0,
           visitsCount: profile.visitsCount || 0,
           tier: profile.tier,
+          lastVisitAt: profile.lastVisitAt || null,
+          membershipCode: profile.membershipCode || null,
         }
       : null,
     photos: photos.map((p) => ({

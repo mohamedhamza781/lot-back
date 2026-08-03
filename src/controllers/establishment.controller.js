@@ -71,6 +71,7 @@ const updateEstablishment = asyncHandler(async (req, res) => {
     "logoUrl",
     "menuPrimaryColor",
     "aboutText",
+    "deliveryWhatsAppNumber",
     "promoText",
     "promoTextAudience",
     "promoTextCustomerIds",
