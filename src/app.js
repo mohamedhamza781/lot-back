@@ -11,6 +11,15 @@ const { apiLimiter } = require("./middleware/rateLimit.middleware");
 
 const app = express();
 
+// Render (وأي منصة عندها reverse proxy قدام التطبيق) بتوصّل الطلب لـ
+// Node داخلياً عبر http عادي حتى لو المستخدم شغال https، وبتبعت هيدر
+// X-Forwarded-Proto يوضّح البروتوكول الحقيقي. بدون هاد السطر، إكسبرس
+// بيتجاهل الهيدر وبيرجع req.protocol = "http" دايماً - وهاد كان بيكسر
+// روابط الأيقونة المطلقة جوا manifest.json (شوف webChat.controller.js)
+// لأنها كانت بتطلع http:// بصفحة https:// (mixed content)، فكروم كان
+// يرفض يحمّل الأيقونة وما يعتبر الموقع قابل للتثبيت (PWA) إطلاقاً.
+app.set("trust proxy", 1);
+
 app.use(
   helmet({
     // بدون هاد، helmet بيمنع تحميل الصور من دومين تاني (الفرونت بلوكال بورت
