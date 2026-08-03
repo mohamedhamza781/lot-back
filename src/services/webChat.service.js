@@ -16,7 +16,7 @@
 
 const crypto = require("crypto");
 const { Server } = require("socket.io");
-const { Establishment, WebChatMessage, Customer } = require("../models");
+const { Establishment, WebChatMessage, Customer, BotVisit } = require("../models");
 const whatsappService = require("./whatsapp.service");
 const pushService = require("./push.service");
 
@@ -151,6 +151,16 @@ function initWebChat(server) {
         // "مسجّل" وهمية ما إلها حساب فعلي وراها
         const customerExists = isReturningChatId ? Boolean(await Customer.exists({ waId })) : true;
 
+        // هل زيارة العميل الحالية خلصت فعلياً (وصل لملخص نهاية الزيارة)؟
+        // لو آخر BotVisit إله حالته "completed" (أو ما في أي زيارة أصلاً)،
+        // معناها ما في داعي يبعت رسائل جديدة للبوت هلق - خلص حكيه معه
+        // لهاي الزيارة، ولازم يمسح QR من جديد (بعد ١٢ ساعة) عشان يبلّش
+        // زيارة جديدة يقدر يتفاعل فيها من جديد. هاد بس بيقفل "الإرسال" من
+        // طرف العميل - رسائل صاحب المنشأة اليدوية (sendAdminMessage) لسا
+        // بتوصله عادي بغض النظر عن هاد القفل.
+        const latestVisit = await BotVisit.findOne({ waId }).sort({ createdAt: -1 }).select("status");
+        const chatLocked = !latestVisit || latestVisit.status === "completed";
+
         socket.emit("joined", {
           chatId: waId,
           establishmentName: establishment.name,
@@ -158,6 +168,7 @@ function initWebChat(server) {
           menuPrimaryColor: establishment.menuPrimaryColor,
           history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, at: m.at })),
           customerExists,
+          chatLocked,
         });
       } catch (err) {
         console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
