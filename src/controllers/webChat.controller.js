@@ -108,9 +108,18 @@ const getManifest = asyncHandler(async (req, res) => {
     theme_color: "#ffffff",
     dir: "rtl",
     lang: "ar",
+    // 🩹 كانت الأيقونة الواحدة عندها purpose: "any maskable" مع بعض بنفس
+    // القيمة - الـspec بيسمح فيها تقنياً، بس Chrome بينصح صراحة إنه ما
+    // تنكتب مع بعض بنفس الوقت (تحذير بالـDevTools) لأنه شكل الأيقونة
+    // الصح لـ"any" (مربع كامل) مختلف عن "maskable" (لازم safe-zone/هامش
+    // داخلي عشان أندرويد يقدر يقصّها بأشكال مختلفة بدون ما يقص جزء مهم
+    // منها). فصلناها لعنصرين منفصلين - نفس الرابط حالياً (أفضل من ولا
+    // شي)، بس الأصح لاحقاً نولّد نسخة maskable فعلية بهامش أمان حوالي ١٠٪.
     icons: [
-      { src: iconUrl, sizes: "192x192", type: iconType, purpose: "any maskable" },
-      { src: iconUrl, sizes: "512x512", type: iconType, purpose: "any maskable" },
+      { src: iconUrl, sizes: "192x192", type: iconType, purpose: "any" },
+      { src: iconUrl, sizes: "512x512", type: iconType, purpose: "any" },
+      { src: iconUrl, sizes: "192x192", type: iconType, purpose: "maskable" },
+      { src: iconUrl, sizes: "512x512", type: iconType, purpose: "maskable" },
     ],
   };
 

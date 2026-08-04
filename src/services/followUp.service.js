@@ -304,6 +304,19 @@ async function processDueFollowUps() {
         continue;
       }
 
+      if (followUp.type === "meal_photo_request") {
+        // 🩹 الحالة صارت تنحط "awaiting_photo" فوراً وقت التسجيل/الزيارة (شوف
+        // whatsapp.service.js)، مش لما هاي الرسالة تنبعت متأخر زي قبل - يعني
+        // ممكن جداً العميل يكون بعت صورته أصلاً قبل ما توصل هاي المتابعة
+        // المجدولة (وانتقلت حالته awaiting_meal_name/idle/الخ). لو هيك،
+        // منلغي الرسالة (كانت رح تكون تكرار/طلب صورة بعد ما وصلت أصلاً).
+        const session = await WhatsAppSession.findOne({ waId: followUp.waId });
+        if (!session || session.state !== "awaiting_photo") {
+          await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "cancelled" } });
+          continue;
+        }
+      }
+
       const buildMessage = MESSAGES[followUp.type];
       if (!buildMessage) throw new Error(`نوع متابعة غير معروف: ${followUp.type}`);
 

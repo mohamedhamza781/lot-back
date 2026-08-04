@@ -402,14 +402,12 @@ async function handleIncomingMessage(msg) {
       customer.waId = waId;
       await customer.save();
     }
+    // 🩹 ما عاد منلمس الجلسة هون بعد الاستدعاء - completeFirstVisitRegistration
+    // (وhandleReturnVisit جواها لو تعارض) هلق بيتكفلوا هني بحطّ الجلسة على
+    // الحالة الصح (awaiting_photo) بنفسهم مباشرة. كنا قبل هيك دايماً
+    // نصفّرها لـ"idle" هون بعد الاستدعاء مباشرة - يعني حتى لو الفنكشن فوق
+    // حطت الحالة صح، كنا منمسحها وننسف الشغل فوراً بنفس اللحظة.
     await completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode: session.pendingReferralCode });
-
-    session.state = "idle";
-    session.establishmentId = null;
-    session.pendingName = null;
-    session.pendingReferralCode = null;
-    session.lastMessageAt = new Date();
-    await session.save();
     return;
   }
 
@@ -469,13 +467,9 @@ async function handleIncomingMessage(msg) {
       customer.waId = waId;
       await customer.save();
     }
+    // 🩹 نفس تفسير التعليق المطابق فوق - ما عاد منصفّر الجلسة هون، صارت
+    // مسؤولية completeFirstVisitRegistration تحطها صح مباشرة.
     await completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode: session.pendingReferralCode });
-
-    session.state = "idle";
-    session.establishmentId = null;
-    session.pendingReferralCode = null;
-    session.lastMessageAt = new Date();
-    await session.save();
     return;
   }
 
@@ -660,6 +654,26 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId }
       `*المزيد والمزيد من النقاط*`
   );
 
+  // 🩹 منحط الجلسة على "مستنيين صورة" فوراً هون (مش منستنى الرسالة
+  // المجدولة تحت جاي بعد PHOTO_REQUEST_DELAY_MS عشان تحطها) - قبل هيك كانت
+  // الجلسة تضل "idle" وبدون establishmentId خلال الفترة يلي بين رسالة
+  // "أهلاً ألف" وبين وصول رسالة "ابعت صورة الوجبة" المجدولة، فلو العميل
+  // بعت الصورة من راسه بهاي الفترة (شي متوقع ومنطقي جداً)، ما كان في أي
+  // خطوة awaiting_* فعالة تستقبلها ولا establishment معروف لنربطها فيه -
+  // فكانت الصورة (وأي رسالة تانية) بتضيع بصمت تماماً بدون أي رد.
+  await WhatsAppSession.findOneAndUpdate(
+    { waId },
+    {
+      waId,
+      establishmentId: establishment._id,
+      state: "awaiting_photo",
+      pendingName: null,
+      pendingReferralCode: null,
+      lastMessageAt: new Date(),
+    },
+    { upsert: true }
+  );
+
   await followUpService.schedulePhotoRequest({
     customerId: customer._id,
     establishmentId: establishment._id,
@@ -763,6 +777,21 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
       `كل زيارة جديدة وتفاعل مع المجتمع تزيد من فرصـة\n` +
       ` جمع نقاطـــــــ أعلى للحصول على *مكافئات  أكثر*\n \n` +
       `نتمنى لك تجربة ممتعة مع *مجتمع ${establishment.name}* ™️ ❤️`
+  );
+
+  // 🩹 نفس تفسير التعليق المطابق فوق بـhandleReturnVisit - منحط الجلسة على
+  // "مستنيين صورة" فوراً هون بدل ما نستنى الرسالة المجدولة تحت.
+  await WhatsAppSession.findOneAndUpdate(
+    { waId },
+    {
+      waId,
+      establishmentId: establishment._id,
+      state: "awaiting_photo",
+      pendingName: null,
+      pendingReferralCode: null,
+      lastMessageAt: new Date(),
+    },
+    { upsert: true }
   );
 
   await followUpService.schedulePhotoRequest({ customerId: customer._id, establishmentId: establishment._id, waId });

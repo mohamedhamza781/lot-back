@@ -11,13 +11,18 @@ const { apiLimiter } = require("./middleware/rateLimit.middleware");
 
 const app = express();
 
-// Render (وأي منصة عندها reverse proxy قدام التطبيق) بتوصّل الطلب لـ
-// Node داخلياً عبر http عادي حتى لو المستخدم شغال https، وبتبعت هيدر
-// X-Forwarded-Proto يوضّح البروتوكول الحقيقي. بدون هاد السطر، إكسبرس
-// بيتجاهل الهيدر وبيرجع req.protocol = "http" دايماً - وهاد كان بيكسر
-// روابط الأيقونة المطلقة جوا manifest.json (شوف webChat.controller.js)
-// لأنها كانت بتطلع http:// بصفحة https:// (mixed content)، فكروم كان
-// يرفض يحمّل الأيقونة وما يعتبر الموقع قابل للتثبيت (PWA) إطلاقاً.
+// 🩹 لازم نثق بالـ reverse proxy (أي منصة استضافة بترمّي التطبيق ورا proxy
+// بيسوّي TLS termination - وهاد شبه أكيد وضعنا بالإنتاج) عشان Express يقرأ
+// X-Forwarded-Proto صح. من غيرها، req.protocol دايماً بيرجع "http" حتى لو
+// الطلب الحقيقي كان https - وهاد بالضبط سبب مشكلة تثبيت PWA على أندرويد:
+// getManifest بـwebChat.controller.js بيبني روابط الأيقونات (icons[].src)
+// اعتماداً على req.protocol؛ لو رجعت "http" بالغلط بينما الموقع نفسه
+// https، Chrome بيرفض اعتبار الموقع "قابل للتثبيت" (شبه mixed-content على
+// أيقونة الـmanifest) ويطلع بصمت - فيضطر المستخدم يستخدم "Add to Home
+// screen" العادي (اختصار/bookmark بس) بدل التثبيت الحقيقي، وهاد يلي بيطلع
+// شريط الـURL فوق. آيفون/سفاري ما بيتأثر بهاي المشكلة إطلاقاً لأنه أساساً
+// ما بيعتمد عالـmanifest.json، بيعتمد على meta tags الثابتة (اشتغل صح حتى
+// قبل هالإصلاح - وهاد بالظبط سبب الفرق بين الجهازين يلي لاحظته).
 app.set("trust proxy", 1);
 
 app.use(
