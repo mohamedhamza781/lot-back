@@ -213,7 +213,23 @@ function initWebChat(server) {
 
     socket.on("disconnect", () => {
       const waId = socket.data.waId;
-      if (waId) {
+      if (!waId) return;
+
+      // 🩹 باگ Race Condition كان يسبب اختفاء الرسائل (خصوصاً على الجوال):
+      // لو العميل بعتلي reconnect سريع (شائع جداً بالجوال - قفل الشاشة،
+      // تبديل تطبيقات لاختيار صورة، انقطاع نت لحظي...)، أحياناً حدث
+      // "disconnect" تبع الاتصال (Socket) القديم بيوصل متأخر، بعد ما
+      // الاتصال الجديد أصلاً اتصل وسجّل نفسه من جديد لنفس الـwaId (نفس
+      // العميل). كان الكود هون بيمسح activeChats/webChatSockets بدون ما
+      // يتأكد مين آخر واحد سجّل فعلياً - فكان بيمسح تسجيل الاتصال
+      // الجديد الحي عن طريق الغلط، فيضل العميل "متصل" من ناحيته
+      // بالواجهة بس أي رسالة بعديها (فوراً أو مجدولة) ما كانت توصله
+      // إطلاقاً لحد ما يعمل ريفرش (اتصال جديد يسجّل نفسه من الصفر).
+      // الإصلاح: قبل ما نمسح، نتأكد إنه هاد الـsocket يلي عم يقفل هو
+      // فعلاً آخر واحد مسجّل لهاد الـwaId - وإلا (يعني في اتصال أحدث
+      // وأحياً منه)، ما منمسح شي.
+      const isStillCurrent = activeChats.get(waId)?.socket === socket;
+      if (isStillCurrent) {
         activeChats.delete(waId);
         whatsappService.unregisterWebChatSocket(waId);
       }
