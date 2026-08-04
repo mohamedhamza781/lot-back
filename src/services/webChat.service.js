@@ -176,7 +176,7 @@ function initWebChat(server) {
       }
     });
 
-    socket.on("client_message", async ({ text, silent, geo } = {}) => {
+    socket.on("client_message", async ({ text, silent, geo, viaQr } = {}) => {
       const waId = socket.data.waId;
       if (!waId || !text || !text.trim()) return;
 
@@ -184,6 +184,15 @@ function initWebChat(server) {
       // navigator.geolocation وقت "join")، منحدّث المخزّن عند الـsocket
       if (geo && typeof geo.lat === "number" && typeof geo.lng === "number") {
         socket.data.geo = geo;
+      }
+
+      // 🆕 مسح QR جديد جوا نفس المحادثة المفتوحة أصلاً (شوف InChatQrScanner
+      // بـWebChat.jsx) - بيوصل هون كـ"true" مع رسالة التفعيل الصامتة، عشان
+      // isValidQrVisit يقدر يتحقق منها كزيارة جديدة حقيقية بدون ما نحتاج
+      // نعيد فتح اتصال socket.io جديد من الصفر (كان هيك سابقاً بس عن طريق
+      // ?src=qr بالرابط وقت "join" لأول مرة بس)
+      if (typeof viaQr === "boolean") {
+        socket.data.viaQr = viaQr;
       }
 
       const fakeMsg = {
