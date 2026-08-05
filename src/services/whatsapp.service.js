@@ -1143,8 +1143,22 @@ async function sendMessage(waId, text, establishmentId) {
   // إشعار Push بدل ما نحاول اتصال Baileys يلي أصلاً ما بيخصه إطلاقاً
   if (waId.endsWith("@webchat")) {
     const pushService = require("./push.service");
+    // العنوان قابل للتخصيص من صاحب المنشأة بالداشبورد (صفحة الفروع →
+    // "عنوان إشعار الرسالة الجديدة") - بدل ما يكون نص ثابت واحد لكل
+    // المنشآت. لو ما حدد شي، منستخدم النص الافتراضي
+    let title = "عندك رسالة جديدة 🔔";
+    try {
+      const { Establishment } = require("../models");
+      const establishment = await Establishment.findById(establishmentId).select("notificationSettings").lean();
+      if (establishment?.notificationSettings?.newMessageTitle) {
+        title = establishment.notificationSettings.newMessageTitle;
+      }
+    } catch (err) {
+      console.error("whatsapp.service: تعذّر جلب عنوان الإشعار المخصّص:", err.message);
+    }
+
     const sent = await pushService.sendPush(waId, {
-      title: "عندك رسالة جديدة 🔔",
+      title,
       body: text.length > 90 ? `${text.slice(0, 90)}...` : text,
     });
     if (!sent) {

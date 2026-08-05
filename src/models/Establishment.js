@@ -153,6 +153,13 @@ const establishmentSchema = new mongoose.Schema(
       stallReminderMinutes: { type: Number, default: 7, min: 1, max: 120 },
     },
 
+    // نص إشعار Push التلقائي (رسالة جديدة/تذكير) - قابل للتخصيص من صاحب
+    // المنشأة بالداشبورد بدل ما يكون ثابت بالكود لكل المنشآت. شوف
+    // whatsapp.service.js (sendMessage) وين بينستخدم فعلياً
+    notificationSettings: {
+      newMessageTitle: { type: String, trim: true, maxlength: 60, default: "عندك رسالة جديدة 🔔" },
+    },
+
     // حالة الاشتراك بالـ SaaS (يفيد السوبر أدمن لإدارة الحسابات)
     subscriptionStatus: {
       type: String,

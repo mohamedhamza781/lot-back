@@ -60,6 +60,12 @@ const botTimingsSchema = z
   })
   .partial();
 
+const notificationSettingsSchema = z
+  .object({
+    newMessageTitle: z.string().trim().min(1).max(60),
+  })
+  .partial();
+
 const updateEstablishmentSchema = z.object({
   params: z.object({ id: objectId }),
   body: z
@@ -80,6 +86,7 @@ const updateEstablishmentSchema = z.object({
       menuDialogConfig: menuDialogConfigSchema,
       engagementPoints: engagementPointsSchema,
       botTimings: botTimingsSchema,
+      notificationSettings: notificationSettingsSchema,
       subscriptionStatus: z.enum(["active", "trial", "suspended", "cancelled"]),
       isActive: z.boolean(),
       plan: z.enum(["تجريبي", "أساسي", "احترافي"]),

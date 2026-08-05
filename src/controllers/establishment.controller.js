@@ -83,6 +83,7 @@ const updateEstablishment = asyncHandler(async (req, res) => {
     "menuDialogConfig",
     "engagementPoints",
     "botTimings",
+    "notificationSettings",
     "subscriptionStatus",
     "isActive",
     "plan",
