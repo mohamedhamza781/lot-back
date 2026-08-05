@@ -28,10 +28,12 @@ const HISTORY_LIMIT = 200;
 // فما بنخزّنها بالتاريخ عشان ما تظهر كفقاعة فاضية بالمحادثة بعد الريفرش
 const SILENT_TRIGGER_TEXT = "•";
 
-async function saveMessage({ waId, establishmentId, from, text, clientMsgId }) {
-  if (!text || text === SILENT_TRIGGER_TEXT) return;
+async function saveMessage({ waId, establishmentId, from, text, clientMsgId, imageUrl }) {
+  // [Change 5] نسمح بحفظ رسائل الصور (imageUrl موجود حتى لو text فاضي)
+  if ((!text || text === SILENT_TRIGGER_TEXT) && !imageUrl) return;
+  if (text === SILENT_TRIGGER_TEXT) return;
   try {
-    await WebChatMessage.create({ waId, establishmentId: establishmentId || null, from, text, clientMsgId: clientMsgId || null });
+    await WebChatMessage.create({ waId, establishmentId: establishmentId || null, from, text: text || "", clientMsgId: clientMsgId || null, imageUrl: imageUrl || null });
   } catch (err) {
     // E11000 = clientMsgId مكرر (نفس الرسالة انبعتت مرتين، نادر بس ممكن
     // بحالة سباق - شوف الشرح جنب دالة client_message تحت) - مش خطأ حقيقي،
@@ -171,7 +173,8 @@ function initWebChat(server) {
           establishmentName: establishment.name,
           establishmentLogo: establishment.logoUrl,
           menuPrimaryColor: establishment.menuPrimaryColor,
-          history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, at: m.at })),
+          // [Change 5] نضيف imageUrl للتاريخ عشان صور الوجبات تظهر بعد الريفرش
+          history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, imageUrl: m.imageUrl || null, at: m.at })),
           customerExists,
           chatLocked,
         });
@@ -289,6 +292,9 @@ function initWebChat(server) {
 // _webImageUrl بدل ما تنتظر تحميل Baileys (شوف التعديل بـ handlePhotoResponse)
 async function submitMealPhoto({ chatId, establishmentId, imageUrl, tableNumber }) {
   if (!isValidWebChatId(chatId)) throw new Error("chatId غير صالح");
+
+  // [Change 5] نحفظ الصورة كرسالة "me" بالتاريخ عشان تظهر بعد ريفرش الصفحة
+  await saveMessage({ waId: chatId, establishmentId, from: "me", imageUrl, text: "" });
 
   const fakeMsg = {
     message: { conversation: tableNumber || "" },

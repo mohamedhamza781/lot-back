@@ -32,6 +32,9 @@ const webChatMessageSchema = new mongoose.Schema(
     // منستخدمه لنكتشف إنها أصلاً محفوظة ومنتجاهل التكرار، بدل ما نعالجها
     // مرتين ونضاعف نقاط/ردود البوت بالغلط
     clientMsgId: { type: String, default: null },
+    // [Change 5] رابط الصورة لو الرسالة صورة وجبة (مش نص) - بيتحفظ عند رفع
+    // الصورة عبر REST (/photo endpoint) عشان تظهر بالتاريخ بعد ريفرش الصفحة
+    imageUrl: { type: String, default: null },
   },
   { timestamps: true }
 );

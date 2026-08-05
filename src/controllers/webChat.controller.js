@@ -95,10 +95,19 @@ const getManifest = asyncHandler(async (req, res) => {
   }
   const iconType = logoAbsoluteUrl ? detectImageMimeType(logoAbsoluteUrl) : "image/svg+xml";
 
+  // [Change 1] chatId اختياري من الفرونت إند (بيتضاف لرابط manifest
+  // لما العميل مسجّل) - لو صالح، بيندمج بـstart_url للحفاظ على الجلسة
+  const webChatService = require("../services/webChat.service");
+  const rawCid = req.query.cid;
+  const cid = rawCid && webChatService.isValidWebChatId(rawCid) ? rawCid : null;
+
   const manifest = {
     name: `مجتمع ${establishment.name}`,
     short_name: establishment.name,
-    start_url: `${frontendOrigin}/chat/${establishment.slug}`,
+    // [Change 1] لو الفرونت إند بعت chatId المحفوظ، ندمجه بـstart_url
+    // عشان لما العميل يفتح التطبيق المثبّت (PWA) على iOS/أندرويد يشوف
+    // نفس جلسته مباشرة بدون ما يُطلب منه يسجّل من جديد
+    start_url: `${frontendOrigin}/chat/${establishment.slug}${cid ? `?cid=${encodeURIComponent(cid)}` : ''}`,
     scope: `${frontendOrigin}/chat/${establishment.slug}`,
     display: "standalone",
     background_color: "#F0F2F5",

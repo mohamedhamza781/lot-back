@@ -252,6 +252,15 @@ async function processMealNameAiFallback(followUp) {
     mealPhoto.mealCategory = guess?.category || "أخرى";
     mealPhoto.mealNameSource = "ai";
     await mealPhoto.save();
+
+    // [Change 3] نبعت اسم الأكلة كرسالة منفصلة مباشرة بعد تحليل الذكاء الاصطناعي
+    if (mealPhoto.mealName && mealPhoto.mealName !== "غير محدد" && sendMessageFn) {
+      try {
+        await sendMessageFn(followUp.waId, mealPhoto.mealName, followUp.establishmentId);
+      } catch (nameErr) {
+        console.error("followUp.service: فشل إرسال اسم الأكلة:", nameErr.message);
+      }
+    }
   } catch (err) {
     console.error("followUp.service: فشل تخمين اسم الأكلة بالذكاء الاصطناعي:", err.message);
     mealPhoto.mealName = mealPhoto.mealName || "غير محدد";
