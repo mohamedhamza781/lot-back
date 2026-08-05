@@ -9,6 +9,7 @@ const {
   getManifest,
   getFallbackIcon,
   getQrCode,
+  recoverAccount,
 } = require("../controllers/webChat.controller");
 const uploadMealPhoto = require("../middleware/webChatUpload.middleware");
 const optimizeUploadedImage = require("../middleware/imageOptimize.middleware.js");
@@ -26,6 +27,7 @@ router.get("/:slug/fallback-icon.svg", getFallbackIcon);
 router.get("/:slug/info", getInfo);
 router.get("/:slug/qr-code", getQrCode);
 router.get("/:slug/account", getAccount);
+router.get("/:slug/recover", recoverAccount);
 router.post("/:slug/push-subscribe", subscribePush);
 
 router.post(
