@@ -145,6 +145,14 @@ const establishmentSchema = new mongoose.Schema(
       referral: { type: Number, default: 20, min: 0 }, // نقاط تُمنح للعميل "المُحيل" كل ما صديق ينضم عن طريق رابط/كود الإحالة الخاص فيه
     },
 
+    // إعدادات توقيت بوت الواتساب/شات الويب (قابلة للتعديل من صاحب المنشأة
+    // بالداشبورد) - شوف followUp.service.js (getStallReminderMinutes)
+    botTimings: {
+      // كم دقيقة نستنى قبل ما نعيد نفس السؤال لو العميل ما رد - شوف
+      // stall_reminder بـfollowUp.service.js. الافتراضي 7 دقايق
+      stallReminderMinutes: { type: Number, default: 7, min: 1, max: 120 },
+    },
+
     // حالة الاشتراك بالـ SaaS (يفيد السوبر أدمن لإدارة الحسابات)
     subscriptionStatus: {
       type: String,

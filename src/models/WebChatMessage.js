@@ -25,10 +25,21 @@ const webChatMessageSchema = new mongoose.Schema(
     },
     text: { type: String, trim: true, default: "" },
     at: { type: Date, default: Date.now },
+    // معرّف فريد بولّده الفرونت إند لحظة الإنشاء (قبل حتى ما تنبعت
+    // للسيرفر) - أساس ضمان "الإرسال مرة وحدة بالظبط" لرسائل outbox
+    // المحلي (شوف WebChat.jsx): لو نفس الرسالة انبعتت مرتين (مثلاً وصل
+    // تأكيد الحفظ الأول للعميل متأخر/ضاع، فأعاد المحاولة تلقائياً)،
+    // منستخدمه لنكتشف إنها أصلاً محفوظة ومنتجاهل التكرار، بدل ما نعالجها
+    // مرتين ونضاعف نقاط/ردود البوت بالغلط
+    clientMsgId: { type: String, default: null },
   },
   { timestamps: true }
 );
 
 webChatMessageSchema.index({ waId: 1, at: 1 });
+webChatMessageSchema.index(
+  { waId: 1, clientMsgId: 1 },
+  { unique: true, partialFilterExpression: { clientMsgId: { $type: "string" } } }
+);
 
 module.exports = mongoose.model("WebChatMessage", webChatMessageSchema);

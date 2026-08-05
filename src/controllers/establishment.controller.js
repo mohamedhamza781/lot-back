@@ -82,6 +82,7 @@ const updateEstablishment = asyncHandler(async (req, res) => {
     "whatsappNumber",
     "menuDialogConfig",
     "engagementPoints",
+    "botTimings",
     "subscriptionStatus",
     "isActive",
     "plan",

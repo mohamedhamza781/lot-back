@@ -30,7 +30,31 @@ const VISIT_END_CHECK_DELAY_MS = 20 * 1000; // كانت: 20 * 60 * 1000 (20 دق
 // من البوت) لمدة أطول من هاي المهلة، البوت بيعيد بعتلها نفس رسالته
 // الأصلية بالحرف (تذكير)، وبيضل يكررها لحد ما يرد - مش بيعدي
 // عالسؤال يلي بعده أبداً لحد ما يجاوب على هاد وحده.
-const STALL_REMINDER_DELAY_MS = 20 * 1000; // كانت: 15 * 60 * 1000 (15 دقيقة) - مؤقت للتجربة
+// ⚠️ TESTING_MODE مؤقت للتجربة - لما true، بيتجاهل إعداد كل منشأة
+// (botTimings.stallReminderMinutes بالداشبورد) وبيستخدم قيمة تجريبية
+// سريعة موحدة لكل المنشآت (TESTING_STALL_REMINDER_MS). خليها false قبل
+// الإطلاق عشان كل منشأة تاخذ فعلياً الرقم يلي صاحبها حاطه بالداشبورد
+// (صفحة الفروع → "مدة تذكير البوت") بدل القيمة التجريبية.
+const TESTING_MODE = true;
+const TESTING_STALL_REMINDER_MS = 20 * 1000;
+const DEFAULT_STALL_REMINDER_MINUTES = 7; // لو المنشأة ما حددت قيمة بعد بالداشبورد
+
+// بترجع مدة التذكير الفعلية (بالميلي ثانية) لمنشأة معيّنة - من إعدادها
+// المحفوظ بالداشبورد (Establishment.botTimings.stallReminderMinutes)،
+// أو القيمة الافتراضية لو ما حددت شي بعد، أو قيمة التجربة الموحدة لو
+// TESTING_MODE مفعّلة
+async function getStallReminderDelayMs(establishmentId) {
+  if (TESTING_MODE) return TESTING_STALL_REMINDER_MS;
+  try {
+    const { Establishment } = require("../models");
+    const establishment = await Establishment.findById(establishmentId).select("botTimings").lean();
+    const minutes = establishment?.botTimings?.stallReminderMinutes;
+    if (typeof minutes === "number" && minutes > 0) return minutes * 60 * 1000;
+  } catch (err) {
+    console.error("followUp.service: تعذّر جلب مدة التذكير من إعدادات المنشأة:", err.message);
+  }
+  return DEFAULT_STALL_REMINDER_MINUTES * 60 * 1000;
+}
 
 // أقصى عدد مرات نكرر فيها نفس التذكير قبل ما نستسلم ونوقف - حماية من إنه
 // نظل نبعت لنفس الرقم للأبد لو حظر البوت أو تجاهله تماماً (سلوك زي هيك
@@ -138,6 +162,7 @@ async function scheduleStallReminder({ customerId, establishmentId, waId, state,
     { waId, type: "stall_reminder", status: "pending" },
     { $set: { status: "cancelled" } }
   );
+  const delayMs = await getStallReminderDelayMs(establishmentId);
   await VisitFollowUp.create({
     customerId,
     establishmentId,
@@ -146,7 +171,7 @@ async function scheduleStallReminder({ customerId, establishmentId, waId, state,
     stallState: state,
     stallMessage: message,
     stallRepeatCount: repeatCount,
-    scheduledAt: new Date(Date.now() + withJitter(STALL_REMINDER_DELAY_MS)),
+    scheduledAt: new Date(Date.now() + withJitter(delayMs)),
   });
 }
 

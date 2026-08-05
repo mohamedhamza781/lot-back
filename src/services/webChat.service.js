@@ -28,12 +28,17 @@ const HISTORY_LIMIT = 200;
 // فما بنخزّنها بالتاريخ عشان ما تظهر كفقاعة فاضية بالمحادثة بعد الريفرش
 const SILENT_TRIGGER_TEXT = "•";
 
-async function saveMessage({ waId, establishmentId, from, text }) {
+async function saveMessage({ waId, establishmentId, from, text, clientMsgId }) {
   if (!text || text === SILENT_TRIGGER_TEXT) return;
   try {
-    await WebChatMessage.create({ waId, establishmentId: establishmentId || null, from, text });
+    await WebChatMessage.create({ waId, establishmentId: establishmentId || null, from, text, clientMsgId: clientMsgId || null });
   } catch (err) {
-    console.error("webChat.service: تعذّر حفظ رسالة بالتاريخ:", err.message);
+    // E11000 = clientMsgId مكرر (نفس الرسالة انبعتت مرتين، نادر بس ممكن
+    // بحالة سباق - شوف الشرح جنب دالة client_message تحت) - مش خطأ حقيقي،
+    // مجرد حماية إضافية عالمستوى قاعدة البيانات، ما في داعي نصرخ فيها
+    if (err.code !== 11000) {
+      console.error("webChat.service: تعذّر حفظ رسالة بالتاريخ:", err.message);
+    }
   }
 }
 
@@ -176,9 +181,34 @@ function initWebChat(server) {
       }
     });
 
-    socket.on("client_message", async ({ text, silent, geo, viaQr } = {}) => {
+    socket.on("client_message", async ({ text, silent, geo, viaQr, clientMsgId } = {}, ack) => {
       const waId = socket.data.waId;
-      if (!waId || !text || !text.trim()) return;
+      if (!waId || !text || !text.trim()) {
+        if (typeof ack === "function") ack({ ok: false });
+        return;
+      }
+
+      // تفادي التكرار (idempotency): هاي الرسالة جايّة من outbox محلي
+      // بالفرونت إند (شوف WebChat.jsx) - ممكن تنبعت أكتر من مرة لو تأكيد
+      // الحفظ الأول (ack) ضاع بالطريق (مثلاً انقطع النت لحظة الرد) قبل ما
+      // يوصل العميل، فالعميل بيعيد المحاولة تلقائياً وهو مقتنع إنها ما
+      // انبعتت أصلاً. لو لقينا نفس clientMsgId محفوظ أصلاً، معناها فعلياً
+      // انحفظت وعولجت قبل هيك - فقط منأكد النجاح للعميل من غير ما نعيد
+      // معالجتها (وإلا كان البوت رح يرد عليها مرتين ويضاعف نقاط بالغلط)
+      if (clientMsgId) {
+        try {
+          const existing = await WebChatMessage.exists({ waId, clientMsgId });
+          if (existing) {
+            if (typeof ack === "function") ack({ ok: true, duplicate: true });
+            return;
+          }
+        } catch (err) {
+          console.error("webChat.service: فشل فحص تكرار الرسالة:", err.message);
+          // ما منأكد النجاح هون - خليه يعيد المحاولة لاحقاً بدل ما نخاطر
+          // بمعالجتها مرتين وقاعدة البيانات أصلاً مش قادرة نستجوبها هلق
+          return;
+        }
+      }
 
       // لو موقع أحدث وصل مع هاي الرسالة تحديداً (مثلاً كان لسا ما استجاب
       // navigator.geolocation وقت "join")، منحدّث المخزّن عند الـsocket
@@ -211,7 +241,13 @@ function initWebChat(server) {
         _defaultEstablishmentId: socket.data.establishmentId,
       };
 
-      await saveMessage({ waId, establishmentId: socket.data.establishmentId, from: "me", text: text.trim() });
+      await saveMessage({ waId, establishmentId: socket.data.establishmentId, from: "me", text: text.trim(), clientMsgId });
+
+      // منأكد نجاح "التسليم" للعميل فوراً بعد ما تنحفظ الرسالة - قبل حتى
+      // ما نعالج رد البوت. "وصلت الرسالة" لازم يعتمد بس على نجاح الحفظ،
+      // مش على نجاح/فشل منطق رحلة البوت (شي تاني كلياً، ممكن يفشل لأسباب
+      // مالها علاقة بوصول الرسالة نفسها - شوف الـcatch تحت)
+      if (typeof ack === "function") ack({ ok: true });
 
       try {
         await whatsappService.handleIncomingMessage(fakeMsg);

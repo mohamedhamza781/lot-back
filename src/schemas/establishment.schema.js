@@ -54,6 +54,12 @@ const engagementPointsSchema = z
   })
   .partial();
 
+const botTimingsSchema = z
+  .object({
+    stallReminderMinutes: z.coerce.number().min(1).max(120),
+  })
+  .partial();
+
 const updateEstablishmentSchema = z.object({
   params: z.object({ id: objectId }),
   body: z
@@ -73,6 +79,7 @@ const updateEstablishmentSchema = z.object({
       whatsappNumber: z.string().trim().max(25),
       menuDialogConfig: menuDialogConfigSchema,
       engagementPoints: engagementPointsSchema,
+      botTimings: botTimingsSchema,
       subscriptionStatus: z.enum(["active", "trial", "suspended", "cancelled"]),
       isActive: z.boolean(),
       plan: z.enum(["تجريبي", "أساسي", "احترافي"]),
