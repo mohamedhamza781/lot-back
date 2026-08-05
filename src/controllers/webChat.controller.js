@@ -333,53 +333,6 @@ const uploadAvatar = asyncHandler(async (req, res) => {
   return ApiResponse(res, 200, { avatarUrl: customer.avatarUrl }, "تم تحديث صورة البروفايل");
 });
 
-// GET /api/web-chat/:slug/recover?phone=05xxxxxxxx
-// استرجاع حساب موجود برقم الهاتف - الحالة الرئيسية: PWA على iOS معزول localStorage
-// عن المتصفح - برجع chatId الخاص بهاد العميل عشان يقدر يكمّل محادثته
-// بدون ما يتسجّل من جديد. مس بيانات حساسة (chatId فقط لو تطابق الرقم + المنشأة).
-const recoverAccount = asyncHandler(async (req, res) => {
-  const { slug } = req.params;
-  const { phone } = req.query;
-
-  if (!phone || phone.trim().length < 7) {
-    throw new ApiError(400, "رقم الهاتف مطلوب");
-  }
-
-  const establishment = await Establishment.findOne({ slug, isActive: true });
-  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
-
-  // بدور على العميل بالرقم - مرن عشان يكون بأشكال مختلفة (00, +, بدون مقدمة)
-  const cleanPhone = phone.trim().replace(/[^\d]/g, "");
-  const customer = await Customer.findOne({
-    phone: { $in: [
-      cleanPhone,
-      `+${cleanPhone}`,
-      `00${cleanPhone}`,
-      cleanPhone.replace(/^00/, ""),
-      cleanPhone.replace(/^\+/, ""),
-    ]}
-  });
-
-  if (!customer) {
-    // ما لقينا عميل بهاد الرقم - ما بنكشف سبب الفشل عشان ما نكشف بيانات
-    return ApiResponse(res, 404, { found: false }, "ما لقينا حساب بهاد الرقم");
-  }
-
-  // بتحقق إنه العميل فعلاً مسجّل بهاي المنشأة تحديداً
-  const profile = await CustomerProfile.findOne({
-    customerId: customer._id,
-    establishmentId: establishment._id,
-  });
-
-  if (!profile) {
-    return ApiResponse(res, 404, { found: false }, "العميل مش مسجّل بهاي المنشأة");
-  }
-
-  // العميل مسجّل - برجع waId الخاص فيه (هوو chatId بالفرونت إند)
-  // customer.waId بكون بصيغة "web_uuid@webchat" لعملاء شات الويب
-  return ApiResponse(res, 200, { found: true, chatId: customer.waId });
-});
-
 module.exports = {
   submitMealPhoto,
   getAccount,
@@ -390,5 +343,4 @@ module.exports = {
   getManifest,
   getFallbackIcon,
   getQrCode,
-  recoverAccount,
-};
+};
