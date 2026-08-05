@@ -595,29 +595,41 @@ async function handleIncomingMessage(msg) {
 // نفس العميل فتح المتصفح من جهازين/جلستين مختلفتين قبل ما يكمّل التسجيل
 // بالأولى)، بدل ما نكسر بمحاولة إنشاء CustomerProfile مكرر.
 async function handleReturnVisit({ msg, customer, profile, establishment, waId }) {
-  // قاعدة "نافذة الزيارة" (Visit Window) لمنع التلاعب: أي تواصل خلال
-  // VISIT_WINDOW_MS من آخر زيارة بيعتبر جزء من نفس الزيارة (مش زيارة
-  // جديدة تُحسب لوحدها) - وبعد ما تنتهي النافذة، أي تواصل جديد يُحسب
-  // كزيارة مستقلة. ١٢ ساعة افتراضياً (قابلة للتعديل عن طريق متغير
-  // البيئة VISIT_WINDOW_HOURS لو احتجتوا قيمة مختلفة لاحقاً).
-  const VISIT_WINDOW_HOURS_DEFAULT = 12;
-  const VISIT_WINDOW_MS = process.env.VISIT_WINDOW_HOURS
-    ? Number(process.env.VISIT_WINDOW_HOURS) * 60 * 60 * 1000
-    : VISIT_WINDOW_HOURS_DEFAULT * 60 * 60 * 1000;
-  const msSinceLastVisit = profile.lastVisitAt ? Date.now() - profile.lastVisitAt.getTime() : Infinity;
+  // قاعدة "نافذة الزيارة" الجديدة: الزيارة الجديدة تُحسب بس لو مرّت
+  // NEW_VISIT_COOLDOWN_MS (٣ دقائق) من وقت انتهاء المحادثة السابقة
+  // (botVisit.endedAt). لو المحادثة السابقة لسا ما خلصت (status: "active")
+  // أو ما مرّ الوقت الكافي بعد خلوصها، بنعتبر هاد الطلب جزء من نفس
+  // الزيارة ونتجاهله بصمت.
+  const NEW_VISIT_COOLDOWN_MS = process.env.NEW_VISIT_COOLDOWN_MINUTES
+    ? Number(process.env.NEW_VISIT_COOLDOWN_MINUTES) * 60 * 1000
+    : 3 * 60 * 1000; // ٣ دقائق افتراضياً
 
-  if (msSinceLastVisit < VISIT_WINDOW_MS) {
-    // ما منبعت أي رسالة للعميل بهاي الحالة - مسح الـ QR أكتر من مرة
-    // بنفس الفترة (مثلاً بالغلط أو فضول) ما لازم يوصله أي رد أصلاً،
-    // بس منضل ما نحسبها زيارة جديدة بالنظام
-    return;
+  // بندور على آخر زيارة لهاد العميل بهاي المنشأة
+  const lastBotVisit = await BotVisit.findOne({
+    customerId: customer._id,
+    establishmentId: establishment._id,
+  }).sort({ createdAt: -1 });
+
+  if (lastBotVisit) {
+    if (lastBotVisit.status === "active") {
+      // المحادثة السابقة لسا شغالة - هاد مسح QR تاني بنفس الزيارة، نتجاهله
+      return;
+    }
+    // المحادثة خلصت (completed) - نتحقق إذا مرّ وقت كافي من خلوصها
+    const endedAt = lastBotVisit.endedAt || lastBotVisit.updatedAt || null;
+    if (endedAt) {
+      const msSinceEnd = Date.now() - new Date(endedAt).getTime();
+      if (msSinceEnd < NEW_VISIT_COOLDOWN_MS) {
+        // ما مرّت ٣ دقائق بعد من انتهاء المحادثة - مش زيارة جديدة بعد
+        return;
+      }
+    }
   }
 
   // عدّت نافذة الزيارة، يعني هاد رح يُحسب "زيارة جديدة" - لشات الويب
   // تحديداً هاد لازم يكون جاي فعلياً من مسح QR بالمطعم (isValidQrVisit)،
   // وإلا (فتح التطبيق المثبّت من البيت، تاب قديم رجع اتفعّل...) منضل
-  // بصمت من غير ما نسجّل زيارة ولا نقاط - بالظبط زي حالة "ضمن نفس
-  // الزيارة" فوق، لحد ما يمسح QR فعلي ويسجّلها صح
+  // بصمت من غير ما نسجّل زيارة ولا نقاط
   if (!(await isValidQrVisit(msg, establishment._id))) {
     return;
   }
