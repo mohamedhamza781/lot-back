@@ -239,6 +239,17 @@ function initWebChat(server) {
         // في داعي لمحاكاة "يكتب الآن..." إلها (شوف reply() بـwhatsapp.service.js)
         _silent: Boolean(silent),
         _viaQr: Boolean(socket.data.viaQr),
+        // 🩹 [إصلاح] لازم نميّز "مسح QR جوا الشات" (InChatQrScanner، فقط
+        // هاد النوع مسموح إله يسجّل زيارة متكررة - شوف requireInChatRescan
+        // بـisValidQrVisit بـwhatsapp.service.js) عن "مسح QR خارجي" (بس
+        // للتسجيل الأول). الفرونت إند بيبعت viaQr:true مع هاي الرسالة
+        // تحديداً فقط من handleQrRescanSuccess (شوف WebChat.jsx) - قبل
+        // هاد الإصلاح ما كنا نمرر هاي الإشارة إطلاقاً لـwhatsapp.service.js
+        // (بس _viaQr يلي مصدره socket.data.viaQr المحفوظة من "join" الأول)،
+        // فكان الشرط !msg._viaQrRescan يرجع true دايماً، ومعناته إنه أي
+        // زيارة متكررة عبر الماسح جوا الشات كانت بترفض دايماً وتظهر رسالة
+        // "انتهت الزيارة السابقة" حتى لو العميل مسح QR صح تواً.
+        _viaQrRescan: viaQr === true,
         _geo: socket.data.geo || null,
         _referralCode: socket.data.referralCode || null,
         _defaultEstablishmentId: socket.data.establishmentId,
