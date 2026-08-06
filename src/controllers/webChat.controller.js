@@ -352,5 +352,4 @@ module.exports = {
   getManifest,
   getFallbackIcon,
   getQrCode,
-  recoverAccount, 
 };
