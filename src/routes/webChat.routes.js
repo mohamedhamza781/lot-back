@@ -27,7 +27,10 @@ router.get("/:slug/fallback-icon.svg", getFallbackIcon);
 router.get("/:slug/info", getInfo);
 router.get("/:slug/qr-code", getQrCode);
 router.get("/:slug/account", getAccount);
-router.get("/:slug/recover", recoverAccount);
+// publicLeadLimiter هون مهم بشكل خاص (على عكس باقي راوتات الـGET فوق):
+// هاد endpoint بيبحث برقم هاتف، فبدون حد لعدد المحاولات ممكن حدا يستخدمه
+// لـ"تخمين" أرقام هواتف عملاء موجودين فعلاً (enumeration attack)
+router.get("/:slug/recover", publicLeadLimiter, recoverAccount);
 router.post("/:slug/push-subscribe", subscribePush);
 
 router.post(

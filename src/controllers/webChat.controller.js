@@ -276,6 +276,45 @@ const getAccount = asyncHandler(async (req, res) => {
   });
 });
 
+// GET /api/web-chat/:slug/recover?phone=0599xxxxxx
+// بترجّع chatId تبع عميل موجود بمنشأة معيّنة اعتماداً على رقم هاتفه - مفيدة
+// لما العميل يفتح شات الويب من متصفح/جهاز جديد (أو مسح بيانات المتصفح)
+// وبالتالي فقد الـchatId المحفوظ محلياً (localStorage)، فبيقدر "يسترجع"
+// حسابه القديم بدل ما ينسجل من الصفر ويضيع نقاطه وكوبوناته
+const recoverAccount = asyncHandler(async (req, res) => {
+  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  const { phone } = req.query;
+  if (!phone || typeof phone !== "string" || phone.trim().length < 6) {
+    throw new ApiError(400, "رقم هاتف غير صالح");
+  }
+
+  const customer = await Customer.findOne({ phone: phone.trim() });
+  if (!customer) {
+    // ما منرجّع 404 صريح - عشان ما نسهّل "تخمين" أرقام هواتف موجودة
+    // (enumeration)، فبنرجّع نفس شكل الرد "غير موجود" بكل الحالات
+    return ApiResponse(res, 200, { found: false, chatId: null });
+  }
+
+  // لازم يكون هاد العميل إله بروفايل بنفس المنشأة تحديداً - رقم الهاتف
+  // لحاله مش كافي، لأنه ممكن يكون عميل بمنشأة تانية بس مش هاي
+  const profile = await CustomerProfile.findOne({
+    customerId: customer._id,
+    establishmentId: establishment._id,
+  }).select("_id");
+
+  if (!profile) {
+    return ApiResponse(res, 200, { found: false, chatId: null });
+  }
+
+  return ApiResponse(res, 200, {
+    found: true,
+    chatId: customer.waId,
+    name: customer.name || null,
+  });
+});
+
 // GET /api/web-chat/:slug/qr-code
 // بترجّع صورة QR (data URL) بترمّز رابط شات الويب مع علامة "src=qr" -
 // هاي العلامة هي يلي بتفرّق بين "مسح QR فعلي بالمطعم" و"فتح التطبيق
@@ -352,4 +391,5 @@ module.exports = {
   getManifest,
   getFallbackIcon,
   getQrCode,
+  recoverAccount,
 };
