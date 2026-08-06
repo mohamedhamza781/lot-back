@@ -619,12 +619,22 @@ async function handleIncomingMessage(msg) {
 
 // بتعامل مع "زيارة متكررة" (عميل عنده CustomerProfile أصلاً بهاي المنشأة) -
 // بتحسب نقاط الزيارة، بترسل رسالة "أهلاً ألف"، وبتجدول طلب صورة الوجبة.
-// نفس المنطق مستخدم بمكانين: (1) المسار الطبيعي لما نكتشف عميل موجود من
-// البداية، و(2) كحماية إضافية جوا completeFirstVisitRegistration لو صار
-// تعارض (نفس الرقم الحقيقي جالك بـwaId مختلف - ممكن يصير بشات الويب لو
-// نفس العميل فتح المتصفح من جهازين/جلستين مختلفتين قبل ما يكمّل التسجيل
-// بالأولى)، بدل ما نكسر بمحاولة إنشاء CustomerProfile مكرر.
-async function handleReturnVisit({ msg, customer, profile, establishment, waId }) {
+// نفس المنطق مستخدم بمكانين، وبفرق مهم بينهم بخصوص "شرط مسح QR جوا الشات":
+//   (1) المسار الطبيعي - جلسة/تاب موجود أصلاً وعرفنا العميل فوراً (waId أو
+//       رقمه اتحل تلقائياً) - هون لازم نتشدد (requireInChatRescan: true)،
+//       وإلا أي حدا بس يعيد فتح تاب/رابط قديم رح ياخذ زيارة جديدة مجاناً.
+//   (2) 🆕 كحماية إضافية جوا completeFirstVisitRegistration - لما عميل
+//       يوصل بجلسة جديدة كلياً (ما في chatId محفوظ، مثلاً حذف اختصار
+//       PWA المثبّت ومسح الكاش، أو فتح من جهاز/متصفح تاني) وعبّى فورم
+//       التسجيل من الصفر (اسم + رقم)، فاكتشفنا إنه أصلاً عنده حساب/بروفايل
+//       سابق بنفس رقمه. هاد العميل ما كان قدامه أي خيار "امسح QR جوا
+//       الشات" أصلاً (ما دخل شات فيه هاد الزر لسا) - هوية حضوره بالمحل
+//       أصلاً مثبتة بمسح QR الخارجي بأول رسالة إله بهاي الجلسة (نفس شرط
+//       التسجيل الجديد العادي، isValidQrVisit بدون requireInChatRescan
+//       فوق بـhandleIncomingMessage). فمنمرر requireInChatRescan: false
+//       هون تحديداً - وإلا كان رح يظل عالق ما تنحسب زيارته ويشوف رسالة
+//       "انتهت الزيارة السابقة" بمنتصف تسجيله بدل ما يكمل بشكل طبيعي.
+async function handleReturnVisit({ msg, customer, profile, establishment, waId, requireInChatRescan = true }) {
   // قاعدة "نافذة الزيارة" (Visit Window) لمنع التلاعب: أي تواصل خلال
   // VISIT_WINDOW_MS من آخر زيارة بيعتبر جزء من نفس الزيارة (مش زيارة
   // جديدة تُحسب لوحدها) - وبعد ما تنتهي النافذة، أي تواصل جديد يُحسب
@@ -654,7 +664,11 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId }
   // نسجّل زيارة ولا نقاط - بالظبط زي حالة "ضمن نفس الزيارة" فوق، لحد ما
   // يمسح QR فعلي جوا الشات ويسجّلها صح (الواجهة بتعرض زر "امسح QR الآن"
   // تلقائياً لما تكون الزيارة السابقة خلصت - شوف chatLocked بـWebChat.jsx)
-  if (!(await isValidQrVisit(msg, establishment._id, { requireInChatRescan: true }))) {
+  //
+  // 🆕 requireInChatRescan صار بارامتر (شوف شرح الفرق فوق جنب تعريف
+  // الدالة) - افتراضياً true (نفس السلوك القديم)، بس completeFirstVisitRegistration
+  // بيمررها false تحديداً لحالة "اكتشاف حساب قديم أثناء تسجيل جديد".
+  if (!(await isValidQrVisit(msg, establishment._id, { requireInChatRescan }))) {
     // 🆕 الزيارة السابقة خلصت فعلياً (عدّت نافذة الزيارة) بس الوصول هلق
     // ما كان عن طريق ماسح QR جوا الشات (مثلاً إعادة فتح رابط الـQR
     // الخارجي، أو تطبيق مثبّت، أو مجرد رسالة عادية والجلسة لسا شغالة) -
@@ -753,7 +767,7 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
   // فبدل هيك، منعاملها كزيارة متكررة عادية.
   const existingProfile = await CustomerProfile.findOne({ customerId: customer._id, establishmentId: establishment._id });
   if (existingProfile) {
-    await handleReturnVisit({ msg, customer, profile: existingProfile, establishment, waId });
+    await handleReturnVisit({ msg, customer, profile: existingProfile, establishment, waId, requireInChatRescan: false });
     return;
   }
 
