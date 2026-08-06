@@ -2,7 +2,7 @@ const QRCode = require("qrcode");
 const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
-const { Establishment, Customer, CustomerProfile, MealPhoto, Coupon, Promotion } = require("../models");
+const { Establishment, Customer, CustomerProfile, MealPhoto, Coupon, Promotion, BotVisit } = require("../models");
 const webChatService = require("../services/webChat.service");
 const pushService = require("../services/push.service");
 const cloudinaryService = require("../services/cloudinary.service");
@@ -253,7 +253,7 @@ const getAccount = asyncHandler(async (req, res) => {
     });
   }
 
-  const [profile, photos, coupons] = await Promise.all([
+  const [profile, photos, coupons, lastVisit] = await Promise.all([
     CustomerProfile.findOne({ customerId: customer._id, establishmentId: establishment._id }),
     MealPhoto.find({ customerId: customer._id, establishmentId: establishment._id }).sort({ createdAt: -1 }).limit(30),
     Coupon.find({
@@ -261,7 +261,17 @@ const getAccount = asyncHandler(async (req, res) => {
       isActive: true,
       $or: [{ customerId: customer._id }, { customerId: null }],
     }).sort({ expiresAt: 1 }),
+    // آخر زيارة (عبر البوت) لهاد العميل بهاد المنشأة - عشان نطلع نقاطها
+    // لحالها (مجموع مراحلها: تسجيل/حضور/صورة وجبة/تقييم)، منفصلة عن
+    // totalPointsEarned التراكمي على كل الزيارات
+    BotVisit.findOne({ customerId: customer._id, establishmentId: establishment._id }).sort({ startedAt: -1 }).select(
+      "signupPoints visitPoints mealPhotoPoints ratingPoints startedAt"
+    ),
   ]);
+
+  const lastVisitPoints = lastVisit
+    ? (lastVisit.signupPoints || 0) + (lastVisit.visitPoints || 0) + (lastVisit.mealPhotoPoints || 0) + (lastVisit.ratingPoints || 0)
+    : 0;
 
   return ApiResponse(res, 200, {
     registered: true,
@@ -270,6 +280,7 @@ const getAccount = asyncHandler(async (req, res) => {
       ? {
           pointsBalance: profile.pointsBalance || 0,
           totalPointsEarned: profile.totalPointsEarned || 0,
+          lastVisitPoints,
           visitsCount: profile.visitsCount || 0,
           tier: profile.tier,
           lastVisitAt: profile.lastVisitAt || null,
