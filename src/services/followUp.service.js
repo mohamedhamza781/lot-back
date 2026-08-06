@@ -2,14 +2,14 @@
 // الرحلة الكاملة (حسب القالب المعتمد):
 //   1) ترحيب + طلب الاسم (فوري، بملف whatsapp.service.js مباشرة)
 //   2) تأكيد التسجيل + كود العضوية + نقاط التسجيل (فوري)
-//   3) طلب صورة الوجبة فقط (بعد PHOTO_REQUEST_DELAY_MS) - ما عاد فيه طلب
-//      اسم الأكلة من العميل
-//   4) شكر + نقاط الصورة (فوري بعد ما يبعت الصورة - مش مجدول)
-//   4.5) تحليل اسم/تصنيف الأكلة بالذكاء الاصطناعي بالخلفية (بعد
-//        MEAL_NAME_AI_FALLBACK_DELAY_MS من استلام الصورة) - لأغراض
-//        التحليلات فقط (أكثر الوجبات طلباً)، بدون ما نسأل العميل أو نستنى
-//        رد منه
-//   5) طلب تقييم/رأي بالتجربة (بعد RATING_REQUEST_DELAY_MS من الصورة)
+//   3) طلب صورة الوجبة (بعد PHOTO_REQUEST_DELAY_MS)
+//   4) شكر + نقاط الصورة (فوري بعد ما يبعت الصورة - مش مجدول)، وفوراً بعدها
+//      طلب اسم الأكلة (نفس هيكلية رسالة طلب الصورة) - الجلسة بتنتقل لحالة
+//      "awaiting_meal_name" وبتاخد نفس آلية تذكير "لسا ما جاوبت"
+//   4.5) لو العميل ما رد باسم الأكلة رغم كل التذكيرات، بيتحلل اسم/تصنيف
+//        الأكلة تلقائياً بالذكاء الاصطناعي من الصورة (بدل ما تضيع الرحلة) -
+//        نفس التحليل بيتصير فوراً لو رد العميل بنفسه باسمها
+//   5) طلب تقييم/رأي بالتجربة (بعد RATING_REQUEST_DELAY_MS من اسم الأكلة)
 //   6) سؤال "هل انتهت زيارتك؟" (بعد VISIT_END_CHECK_DELAY_MS من التقييم)
 //   7) ملخص الزيارة النهائي (فوري بعد ما يأكد العميل إنه خلص)
 //
@@ -152,7 +152,7 @@ async function scheduleVisitEndCheck({ customerId, establishmentId, waId }) {
 // "repeatCount" بيعد كم مرة تكرر هاد التذكير لحد هلق - عشان نوقف نهائياً
 // بعد MAX_STALL_REPEATS مرة ولا نضل نزعج نفس الرقم للأبد لو ما رد خالص
 // (نفس نمط السلوك يلي واتساب بيشوفه سبام/إزعاج ويقيّد الحساب على أساسه)
-async function scheduleStallReminder({ customerId, establishmentId, waId, state, message, repeatCount = 0 }) {
+async function scheduleStallReminder({ customerId, establishmentId, waId, state, message, repeatCount = 0, mealPhotoId = null }) {
   if (repeatCount >= MAX_STALL_REPEATS) return; // بلّشنا نكفي - ما منزعجه أكتر
 
   const { VisitFollowUp } = require("../models");
@@ -171,6 +171,10 @@ async function scheduleStallReminder({ customerId, establishmentId, waId, state,
     stallState: state,
     stallMessage: message,
     stallRepeatCount: repeatCount,
+    // مستخدمة بس لما stallState يكون "awaiting_meal_name" - عشان لو العميل
+    // ما رد بعد كل التذكيرات، نقدر نكمل بتخمين الذكاء الاصطناعي (شوف
+    // processMealNameAiFallback تحت) بدل ما نصفّر الجلسة بالكامل
+    mealPhotoId,
     scheduledAt: new Date(Date.now() + withJitter(delayMs)),
   });
 }
@@ -198,6 +202,14 @@ const MESSAGES = {
     `الوجبــــة تزيد من فرصـــــــــة حصولكم على *نقاط أعلى* \n\n\n` +
     `في انتظار الصورة لا تنسى \n` +
     `صورة مميزة يعني نقاط *أعلى وأكثر*`,
+  meal_name_request: ({ customerName }) =>
+    `${customerName} 🌿✨ \n` +
+    `على الأكيد قمتم بـ اختيار *الوجبة*\n\n` +
+    `لزيادة عدد نقاطكم في \n` +
+    `المجتمع شاركنــــــا 👇🏻\n\n` +
+    `• إسم الوجبة  🌮\n\n\n` +
+    `في انتظار ردك لا تنسى \n` +
+    `رد مميزة يعني نقاط *أعلى وأكثر*`,
   rating_request: ({ customerName }) =>
     `${customerName} 🌿🌹 \n` +
     `لضمان تجربة فاعلة وحقيقة \n` +
@@ -225,17 +237,16 @@ const STATE_BY_TYPE = {
 // معالجة خاصة لنوع "meal_name_ai_fallback" - مش رسالة نصية ثابتة زي الباقي،
 // لازم يحلل الصورة فعلياً بالذكاء الاصطناعي، يحفظ النتيجة، وبعدين يكمل
 // الرحلة (طلب التقييم) وكأنه العميل جاوب
-async function processMealNameAiFallback(followUp) {
+async function processMealNameAiFallback({ mealPhotoId, customerId, establishmentId, waId }) {
   const { MealPhoto, WhatsAppSession } = require("../models");
   const aiService = require("./ai.service");
   const fs = require("fs");
   const path = require("path");
 
-  const mealPhoto = followUp.mealPhotoId ? await MealPhoto.findById(followUp.mealPhotoId) : null;
+  const mealPhoto = mealPhotoId ? await MealPhoto.findById(mealPhotoId) : null;
 
   // لو العميل كان جاوب أصلاً (السباق بين رده والمهلة)، منتجاهل هاد التخمين
   if (!mealPhoto || mealPhoto.mealName) {
-    await require("../models").VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "cancelled" } });
     return;
   }
 
@@ -253,10 +264,10 @@ async function processMealNameAiFallback(followUp) {
     mealPhoto.mealNameSource = "ai";
     await mealPhoto.save();
 
-    // [Change 3] نبعت اسم الأكلة كرسالة منفصلة مباشرة بعد تحليل الذكاء الاصطناعي
+    // نبعت اسم الأكلة كرسالة منفصلة مباشرة بعد تحليل الذكاء الاصطناعي
     if (mealPhoto.mealName && mealPhoto.mealName !== "غير محدد" && sendMessageFn) {
       try {
-        await sendMessageFn(followUp.waId, mealPhoto.mealName, followUp.establishmentId);
+        await sendMessageFn(waId, mealPhoto.mealName, establishmentId);
       } catch (nameErr) {
         console.error("followUp.service: فشل إرسال اسم الأكلة:", nameErr.message);
       }
@@ -269,15 +280,11 @@ async function processMealNameAiFallback(followUp) {
   }
 
   // منكمل الرحلة تلقائياً (زي لو العميل جاوب) - نجدول طلب التقييم
-  await scheduleRatingRequest({
-    customerId: followUp.customerId,
-    establishmentId: followUp.establishmentId,
-    waId: followUp.waId,
-  });
+  await scheduleRatingRequest({ customerId, establishmentId, waId });
 
   await WhatsAppSession.findOneAndUpdate(
-    { waId: followUp.waId },
-    { waId: followUp.waId, establishmentId: followUp.establishmentId, state: "idle", lastMessageAt: new Date() },
+    { waId },
+    { waId, establishmentId, state: "idle", lastMessageAt: new Date() },
     { upsert: true }
   );
 }
@@ -297,7 +304,12 @@ async function processDueFollowUps() {
   for (const followUp of due) {
     try {
       if (followUp.type === "meal_name_ai_fallback") {
-        await processMealNameAiFallback(followUp);
+        await processMealNameAiFallback({
+          mealPhotoId: followUp.mealPhotoId,
+          customerId: followUp.customerId,
+          establishmentId: followUp.establishmentId,
+          waId: followUp.waId,
+        });
         await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
         continue;
       }
@@ -311,17 +323,29 @@ async function processDueFollowUps() {
         if (session && session.state === followUp.stallState && followUp.stallMessage) {
           const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
           if (nextRepeatCount >= MAX_STALL_REPEATS) {
-            // 🩹 وصلنا أقصى عدد تذكيرات وما رد - منستسلم من التذكير (زي
-            // قبل)، بس كمان لازم نصفّر حالة الجلسة لـ idle. لو ما صفّرناها،
-            // أي رسالة جديدة توصل من هاد الرقم بعد هيك (حتى لو مسح QR من
-            // الأول بعد أيام) بتضل تتفسر غلط على أساس هاي الحالة القديمة
-            // (مثلاً يترد عليه "ابعت رقمك" بدل ما ترحب فيه من جديد ويسأله
-            // اسمه) - وهاد بالظبط السبب يلي كان عم يعلّق الجلسات للأبد.
-            session.state = "idle";
-            session.establishmentId = null;
-            session.pendingName = null;
-            session.pendingReferralCode = null;
-            await session.save();
+            if (followUp.stallState === "awaiting_meal_name" && followUp.mealPhotoId) {
+              // ما رد باسم الأكلة رغم كل التذكيرات - منكمل الرحلة تلقائياً
+              // بتخمين الذكاء الاصطناعي (زي لو جاوب) بدل ما نصفّر الجلسة
+              // بالكامل، عشان ما نقطع رحلته (التقييم لسا جاي بعدها)
+              await processMealNameAiFallback({
+                mealPhotoId: followUp.mealPhotoId,
+                customerId: followUp.customerId,
+                establishmentId: followUp.establishmentId,
+                waId: followUp.waId,
+              });
+            } else {
+              // 🩹 وصلنا أقصى عدد تذكيرات وما رد - منستسلم من التذكير (زي
+              // قبل)، بس كمان لازم نصفّر حالة الجلسة لـ idle. لو ما صفّرناها،
+              // أي رسالة جديدة توصل من هاد الرقم بعد هيك (حتى لو مسح QR من
+              // الأول بعد أيام) بتضل تتفسر غلط على أساس هاي الحالة القديمة
+              // (مثلاً يترد عليه "ابعت رقمك" بدل ما ترحب فيه من جديد ويسأله
+              // اسمه) - وهاد بالظبط السبب يلي كان عم يعلّق الجلسات للأبد.
+              session.state = "idle";
+              session.establishmentId = null;
+              session.pendingName = null;
+              session.pendingReferralCode = null;
+              await session.save();
+            }
           } else {
             await sendMessageFn(followUp.waId, followUp.stallMessage, followUp.establishmentId);
             await scheduleStallReminder({
@@ -331,6 +355,7 @@ async function processDueFollowUps() {
               state: followUp.stallState,
               message: followUp.stallMessage,
               repeatCount: nextRepeatCount,
+              mealPhotoId: followUp.mealPhotoId,
             });
           }
         }

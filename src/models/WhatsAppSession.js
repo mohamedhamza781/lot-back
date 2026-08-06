@@ -54,6 +54,14 @@ const whatsAppSessionSchema = new mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+    // آخر مرة بعتنا فيها تنبيه "انتهت الزيارة السابقة، استخدم ماسح QR جوا
+    // الشات" (شوف handleReturnVisit بـwhatsapp.service.js) - عشان نطبّق
+    // تهدئة بسيطة وما نكرر نفس الرسالة على كل رسالة عادية يبعتها العميل
+    // وهو أصلاً واقف بنفس الحالة (لسا ما استخدم الماسح الداخلي)
+    lastVisitEndedNoticeAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );

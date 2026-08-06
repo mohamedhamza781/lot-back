@@ -275,12 +275,19 @@ async function reply(msg, text) {
 // هل هاد "التواصل" (msg) بيصلح إنه يُحسب كزيارة فعلية (جديدة أو متكررة)؟
 // - بوت الواتساب: دايماً true - أصلاً established من كود منشأة موجود
 //   بنص الرسالة (رابط/QR واتساب)، ما في طريقة "تفتح المحادثة" بدون هيك.
-// - شات الويب: لازم يكون وصل عن طريق رابط فيه ?src=qr (شوف getQrCode
-//   بـwebChat.controller.js) - يعني مسح فعلي لـQR مطبوع بالمطعم بهاي
-//   الجلسة (Socket) تحديداً. فتح التطبيق المثبّت (PWA) أو تاب قديم رجع
-//   اتفعّل أو رابط محفوظ بالمفضلة ما بيحمل هاي العلامة (شوف WebChat.jsx:
-//   العلامة بتنمسح من الرابط فوراً بعد أول تحميل، ومانفست الـPWA
-//   start_url ثابت بدونها أصلاً) - فهاي الحالات ما بتُحسب زيارة.
+// - شات الويب: عندنا نوعين من "مسح QR" لازم نفرّق بينهم:
+//     1) QR خارجي (مطبوع بالمحل، بيتفتح بكاميرا الجوال العادية، رابط فيه
+//        ?src=qr) - هاد بيفتح المحادثة، وبيصلح فقط للـ"تسجيل الأول"
+//        (أول عميل كلياً ما عنده حساب). فتحه مرة تانية بعد ما يصير عند
+//        العميل حساب وجلسة (حتى لو نفس الرابط بالضبط) ما بيصلح لإنشاء
+//        زيارة جديدة أبداً - بيفتح المحادثة بس (شوف msg._viaQr).
+//     2) QR داخل المحادثة (InChatQrScanner بـWebChat.jsx) - ماسح مدمج
+//        بالشات نفسه، العميل بيفتحه بزر "امسح QR الآن" وهو أصلاً جوا
+//        محادثته. هاد الوحيد المسموح إله ينشئ أي زيارة بعد الزيارة
+//        الأولى (شوف msg._viaQrRescan و"requireInChatRescan" تحت).
+//   فتح التطبيق المثبّت (PWA) أو تاب قديم رجع اتفعّل أو رابط محفوظ
+//   بالمفضلة بدون أي مسح فعلي ما بيحمل أي من العلامتين - فهاي الحالات
+//   بتفتح المحادثة بس، بدون ما تُحسب زيارة جديدة أبداً.
 //
 // ⚠️ بما إنه QR مطبوع = ثابت (نفس الرابط دايماً)، علامة ?src=qr لحالها
 // مش كافية تماماً - أي حدا معاه الرابط (مسحه مرة وحفظه) فيه يعيد فتحه من
@@ -318,9 +325,23 @@ async function isWithinBranchRadius(establishmentId, geo) {
   return branches.some((b) => haversineMeters(geo.lat, geo.lng, b.latitude, b.longitude) <= QR_VISIT_RADIUS_METERS);
 }
 
-async function isValidQrVisit(msg, establishmentId) {
+// "requireInChatRescan" (افتراضي false): لما تكون true، ما بيكفي إنه
+// الاتصال مبدئياً جاي من رابط فيه ?src=qr (فتح خارجي بكاميرا الجوال أو
+// إعادة فتح تاب/تطبيق مثبّت) - لازم تحديداً يكون العميل استخدم ماسح QR
+// الموجود جوا المحادثة نفسها (InChatQrScanner بـWebChat.jsx، شوف
+// msg._viaQrRescan بـwebChat.service.js). هاد الفرق هو جوهر الفصل المطلوب
+// بين "QR الخارجي" (يفتح المحادثة + التسجيل الأول بس) و"QR الداخلي/جوا
+// الشات" (الوحيد المسموح إله ينشئ أي زيارة بعد الزيارة الأولى) - غير هيك،
+// أي حدا يعيد فتح رابط الـQR الخارجي المحفوظ (حتى بعد سنة) كان رح يقدر
+// يخلق زيارة جديدة كل ١٢ ساعة بدون ما يكون فعلياً بالمحل أو يمسح شي جديد.
+async function isValidQrVisit(msg, establishmentId, { requireInChatRescan = false } = {}) {
   if (!msg._isWebChat) return true;
-  if (!msg._viaQr) return false;
+
+  if (requireInChatRescan) {
+    if (!msg._viaQrRescan) return false;
+  } else if (!msg._viaQr) {
+    return false;
+  }
 
   const withinRadius = await isWithinBranchRadius(establishmentId, msg._geo);
   if (withinRadius === false) return false; // بعيد عن كل الفروع المحدّدة إحداثيات - مرفوض
@@ -545,10 +566,11 @@ async function handleIncomingMessage(msg) {
 
     // 🔒 رجّعنا شرط "لازم يكون جاي فعلياً من مسح QR" (isValidQrVisit) قبل
     // ما نبلّش تسجيل عميل جديد كلياً - بطلب صريح: أول تسجيل لازم يجي من
-    // مسح QR حقيقي بكاميرا الجوال العادية (?src=qr بالرابط)، مش مجرد فتح
-    // الرابط مباشرة. الزيارات يلي بعد هيك (بعد أول تسجيل) بتعتمد عالماسح
-    // جوا الشات (InChatQrScanner بـWebChat.jsx) - نفس isValidQrVisit
-    // المستخدمة بـhandleReturnVisit تحت. بينطبق بس على شات الويب (شوف
+    // مسح QR حقيقي بكاميرا الجوال العادية (?src=qr بالرابط، أو حتى ماسح
+    // QR جوا الشات لو صار بطريقة ما بدون ذلك). الزيارات يلي بعد هيك (بعد
+    // أول تسجيل) لازم حصراً تجي من الماسح جوا الشات (InChatQrScanner
+    // بـWebChat.jsx) - شوف isValidQrVisit فوق و"requireInChatRescan" يلي
+    // بتستخدمه handleReturnVisit تحت. بينطبق بس على شات الويب (شوف
     // isValidQrVisit فوق - بترجع true دايماً لرسائل واتساب العادية).
     //
     // ⚠️ ملاحظة: هاد بالضبط الشرط يلي كان اتشال قبل هيك لأنه سبّب احتكاك
@@ -622,11 +644,37 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId }
   }
 
   // عدّت نافذة الزيارة، يعني هاد رح يُحسب "زيارة جديدة" - لشات الويب
-  // تحديداً هاد لازم يكون جاي فعلياً من مسح QR بالمطعم (isValidQrVisit)،
-  // وإلا (فتح التطبيق المثبّت من البيت، تاب قديم رجع اتفعّل...) منضل
-  // بصمت من غير ما نسجّل زيارة ولا نقاط - بالظبط زي حالة "ضمن نفس
-  // الزيارة" فوق، لحد ما يمسح QR فعلي ويسجّلها صح
-  if (!(await isValidQrVisit(msg, establishment._id))) {
+  // تحديداً هاد لازم يكون جاي فعلياً من ماسح QR الموجود جوا المحادثة
+  // (InChatQrScanner بـWebChat.jsx)، مش مجرد وصول عادي للمحادثة (فتح
+  // رابط الـQR الخارجي من جديد، تطبيق مثبّت PWA، تاب قديم رجع اتفعّل...).
+  // requireInChatRescan: true هون تحديداً هو الفرق الجوهري بين "QR
+  // الخارجي" (يفتح المحادثة بس بعد أول زيارة، ما بينشئ زيارة جديدة أبداً)
+  // و"QR جوا الشات" (الوحيد المسموح إله ينشئ زيارة جديدة) - شوف الشرح
+  // المفصّل فوق isValidQrVisit. لو ما تحقق الشرط، منضل بصمت من غير ما
+  // نسجّل زيارة ولا نقاط - بالظبط زي حالة "ضمن نفس الزيارة" فوق، لحد ما
+  // يمسح QR فعلي جوا الشات ويسجّلها صح (الواجهة بتعرض زر "امسح QR الآن"
+  // تلقائياً لما تكون الزيارة السابقة خلصت - شوف chatLocked بـWebChat.jsx)
+  if (!(await isValidQrVisit(msg, establishment._id, { requireInChatRescan: true }))) {
+    // 🆕 الزيارة السابقة خلصت فعلياً (عدّت نافذة الزيارة) بس الوصول هلق
+    // ما كان عن طريق ماسح QR جوا الشات (مثلاً إعادة فتح رابط الـQR
+    // الخارجي، أو تطبيق مثبّت، أو مجرد رسالة عادية والجلسة لسا شغالة) -
+    // هون تحديداً لازم نوضّح للعميل صراحة الطريقة الصحيحة لبدء زيارة
+    // جديدة، بدل ما نتجاهله بصمت زي حالة "ضمن نفس الزيارة" فوق. منطبّق
+    // تهدئة بسيطة (كحد أقصى مرة كل ٥ دقايق) عشان ما نكرر نفس الرسالة على
+    // كل رسالة عادية يبعتها العميل وهو أصلاً واقف بنفس الحالة
+    if (msg._isWebChat) {
+      const NOTICE_COOLDOWN_MS = 5 * 60 * 1000;
+      const session = await WhatsAppSession.findOne({ waId });
+      const lastNoticeAt = session?.lastVisitEndedNoticeAt;
+      if (!lastNoticeAt || Date.now() - lastNoticeAt.getTime() > NOTICE_COOLDOWN_MS) {
+        await reply(msg, "انتهت الزيارة السابقة. لبدء زيارة جديدة، استخدم ماسح QR الموجود داخل المحادثة.");
+        await WhatsAppSession.findOneAndUpdate(
+          { waId },
+          { waId, establishmentId: establishment._id, lastVisitEndedNoticeAt: new Date() },
+          { upsert: true }
+        );
+      }
+    }
     return;
   }
 
@@ -644,6 +692,11 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId }
     waId,
     visitPoints,
   });
+
+  // تصفير تنبيه "انتهت الزيارة السابقة" (لو كان انبعت سابقاً) - عشان
+  // يشتغل من جديد بشكل نظيف لو خلصت هاي الزيارة الجديدة واحتجنا ننبهه
+  // تاني بالمستقبل
+  await WhatsAppSession.findOneAndUpdate({ waId }, { $set: { lastVisitEndedNoticeAt: null } });
 
   // إعادة حساب تصنيف العميل (نشاط + حالة recency) فوراً بعد الزيارة الجديدة
   const { classifyProfile } = require("./classification.service");
@@ -891,19 +944,24 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
       `*مجتمع ${establishment?.name || ""}* ™️`
   );
 
-  // ما منسأل عن اسم الأكلة إطلاقاً - الذكاء الاصطناعي هو يلي بيحلل الصورة
-  // ويخمّن الاسم/التصنيف بالخلفية (لأغراض التحليلات بس)، بدون ما نستنى أي
-  // رد من العميل أو نحوّل حالة الجلسة لحالة انتظار. نفس هاد التحليل (شوف
-  // processMealNameAiFallback بـ followUp.service.js) هو يلي بيجدول طلب
-  // التقييم لما يخلص - فما منكرر جدولته هون كمان.
-  session.state = "idle";
+  // فوراً بعد الشكر، منسأل عن اسم الأكلة (نفس هيكلية رسالة طلب الصورة) -
+  // الجلسة بتصير "awaiting_meal_name" وبناخد نفس تذكير "لسا ما جاوبت" يلي
+  // بياخده أي سؤال awaiting_* تاني. لو ما رد أبداً رغم التذكيرات، الذكاء
+  // الاصطناعي بيحلل الصورة تلقائياً كبديل (شوف processMealNameAiFallback
+  // بـ followUp.service.js) بدل ما تضيع الرحلة.
+  const mealNameRequestText = followUpService.MESSAGES.meal_name_request({ customerName: customer.name || "" });
+  await reply(msg, mealNameRequestText);
+
+  session.state = "awaiting_meal_name";
   session.lastMessageAt = new Date();
   await session.save();
 
-  await followUpService.scheduleMealNameFallback({
+  await followUpService.scheduleStallReminder({
     customerId: customer._id,
     establishmentId: session.establishmentId,
     waId,
+    state: "awaiting_meal_name",
+    message: mealNameRequestText,
     mealPhotoId: mealPhoto._id,
   });
 }
