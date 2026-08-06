@@ -24,6 +24,8 @@ router.use("/branches", require("./branch.routes"));
 router.use("/coupons", require("./coupon.routes"));
 router.use("/promotions", require("./promotion.routes"));
 router.use("/referrals", require("./referral.routes"));
+router.use("/visits", require("./visit.routes"));
+router.use("/conversations", require("./conversation.routes"));
 
 // راوتات عامة بدون تسجيل دخول - واجهة المنيو العامة
 router.use("/public/menu", require("./public.routes"));
