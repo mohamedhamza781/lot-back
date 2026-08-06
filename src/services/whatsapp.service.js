@@ -1026,7 +1026,7 @@ async function handleMealNameResponse({ msg, waId, phone, body, session }) {
     }
   }
 
-  await reply(msg, "يعطيك العافية 🌟");
+  await reply(msg, "صحة وعافية 😉");
 
   session.state = "idle";
   session.lastMessageAt = new Date();
