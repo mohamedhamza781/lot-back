@@ -101,13 +101,36 @@ const getManifest = asyncHandler(async (req, res) => {
   const rawCid = req.query.cid;
   const cid = rawCid && webChatService.isValidWebChatId(rawCid) ? rawCid : null;
 
+  // 🩹 [Change 2] لو الفرونت إند بعت qr=1 (يعني العميل عم يثبّت الاختصار
+  // وهو لسا جوا نافذة "مسح QR" صالحة - شوف viaQr بـWebChat.jsx)، ندمج
+  // src=qr جوا start_url كمان. هاد بيحل مشكلة آيفون: تطبيقات "إضافة للشاشة
+  // الرئيسية" بتشتغل بحاوية تخزين منفصلة عن Safari، فلو العميل مسح QR
+  // وثبّت وفتح الاختصار فوراً قبل ما يكمّل تسجيله من التاب الأصلي، إشارة
+  // "مسح QR" المحفوظة بـSafari (sessionStorage/localStorage) ما توصل
+  // للاختصار الجديد إطلاقاً - فيضل عالق برسالة "لازم تمسح رمز QR" رغم إنه
+  // فعلياً مسحه قبل ثواني. بتضمين src=qr مباشرة جوا start_url الاختصار،
+  // الإشارة بتوصل بغض النظر عن أي عزل تخزين.
+  //
+  // آمنة حتى لو ضلّت src=qr محفوظة بالاختصار للأبد بعد التسجيل: هاي
+  // العلامة بتأثر بس على مسار "أول تسجيل" (completeFirstVisitRegistration
+  // بـwhatsapp.service.js) - احتساب الزيارات المتكررة بعد التسجيل بيتطلب
+  // حصراً مسح QR جوا الشات نفسه (_viaQrRescan، شرط منفصل تماماً)، فما في
+  // أي خطر إساءة استخدام لتكرار احتساب زيارات.
+  const hasQrSignal = req.query.qr === "1";
+
   const manifest = {
     name: `مجتمع ${establishment.name}`,
     short_name: establishment.name,
     // [Change 1] لو الفرونت إند بعت chatId المحفوظ، ندمجه بـstart_url
     // عشان لما العميل يفتح التطبيق المثبّت (PWA) على iOS/أندرويد يشوف
     // نفس جلسته مباشرة بدون ما يُطلب منه يسجّل من جديد
-    start_url: `${frontendOrigin}/chat/${establishment.slug}${cid ? `?cid=${encodeURIComponent(cid)}` : ''}`,
+    start_url: (() => {
+      const base = `${frontendOrigin}/chat/${establishment.slug}`;
+      const params = [];
+      if (hasQrSignal) params.push("src=qr");
+      if (cid) params.push(`cid=${encodeURIComponent(cid)}`);
+      return params.length ? `${base}?${params.join("&")}` : base;
+    })(),
     scope: `${frontendOrigin}/chat/${establishment.slug}`,
     display: "standalone",
     background_color: "#F0F2F5",
