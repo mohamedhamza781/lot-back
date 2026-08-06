@@ -35,9 +35,9 @@ const VISIT_END_CHECK_DELAY_MS = 20 * 1000; // كانت: 20 * 60 * 1000 (20 دق
 // سريعة موحدة لكل المنشآت (TESTING_STALL_REMINDER_MS). خليها false قبل
 // الإطلاق عشان كل منشأة تاخذ فعلياً الرقم يلي صاحبها حاطه بالداشبورد
 // (صفحة الفروع → "مدة تذكير البوت") بدل القيمة التجريبية.
-const TESTING_MODE = true;
+const TESTING_MODE = false;
 const TESTING_STALL_REMINDER_MS = 20 * 1000;
-const DEFAULT_STALL_REMINDER_MINUTES = 7; // لو المنشأة ما حددت قيمة بعد بالداشبورد
+const DEFAULT_STALL_REMINDER_MINUTES = 5; // لو المنشأة ما حددت قيمة بعد بالداشبورد
 
 // بترجع مدة التذكير الفعلية (بالميلي ثانية) لمنشأة معيّنة - من إعدادها
 // المحفوظ بالداشبورد (Establishment.botTimings.stallReminderMinutes)،
