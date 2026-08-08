@@ -7,6 +7,36 @@ function rateLimitHandler(req, res, next, options) {
   next(new ApiError(429, "محاولات كتيرة، جرب مرة تانية بعد شوي"));
 }
 
+// 🩹 [Scalability - Horizontal scaling] express-rate-limit افتراضياً بيخزّن
+// العدادات بالـMemory (MemoryStore) - يعني لو شغّلنا أكتر من instance واحدة
+// (مطلوب بالقسم 12/13 عشان نوصل 2000-5000 مستخدم)، كل instance بتعد لحالها
+// بشكل مستقل تماماً. النتيجة العملية: لو load balancer وزّع طلبات نفس الـIP
+// على 4 instances، كل وحدة بتسمح بحد "max" الكامل لحالها - يعني الحد
+// الفعلي بيصير max×عدد الـinstances (مثلاً 500×4=2000 بدل 500) - أضعف من
+// المطلوب بس مش خطير. الأخطر: لو instance بترستارت (deploy جديد، أو
+// autoscaling بينزل عدد الinstances)، العداد بيتصفر لحالها بدون تنسيق -
+// سلوك غير متوقع لحماية Brute Force بالذات (loginLimiter).
+// الحل: Redis store مشترك بين كل الـinstances - نفس فلسفة باقي الميزات
+// الاختيارية بالمشروع (مفعّل بس لو REDIS_URL موجودة، وإلا MemoryStore
+// العادي زي ما كان - النظام بيشتغل صح بالحالتين، بس أدق أفقياً مع Redis).
+function buildStore() {
+  if (!process.env.REDIS_URL) return undefined; // undefined = MemoryStore الافتراضي
+  try {
+    const { RedisStore } = require("rate-limit-redis");
+    const { Redis } = require("ioredis");
+    const client = new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 1 });
+    client.on("error", (err) => console.error("rateLimit.middleware: Redis store error:", err.message));
+    return new RedisStore({
+      sendCommand: (...args) => client.call(...args),
+    });
+  } catch (err) {
+    console.error("rateLimit.middleware: تعذّر تفعيل Redis store، رح نستخدم MemoryStore:", err.message);
+    return undefined;
+  }
+}
+
+const sharedStore = buildStore();
+
 // حماية قوية جداً على تسجيل الدخول تحديداً - بتمنع Brute Force على الباسورد.
 // محدودة بالـ IP + الإيميل المُرسَل مع بعض، عشان مهاجم واحد ما يقدر يجرب آلاف
 // الباسوردات على إيميل واحد، وبنفس الوقت ما نمنع مستخدمين شرعيين تانيين
@@ -21,6 +51,7 @@ const loginLimiter = rateLimit({
     return `${ipKeyGenerator(req.ip)}:${email}`;
   },
   handler: rateLimitHandler,
+  store: sharedStore,
 });
 
 // حماية عامة أخف على كل الـ API - خط دفاع ثاني ضد أي إساءة استخدام أو DoS بسيط
@@ -30,6 +61,7 @@ const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   handler: rateLimitHandler,
+  store: sharedStore,
 });
 
 // حماية أشد قليلاً على إعادة تجديد التوكن - أقل تكراراً من الاستخدام العادي للـ API
@@ -39,6 +71,7 @@ const refreshLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   handler: rateLimitHandler,
+  store: sharedStore,
 });
 
 // حماية على الديالوغ العام بالمنيو (POST /public/menu/:slug/lead) - endpoint
@@ -51,6 +84,7 @@ const publicLeadLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req, res) => ipKeyGenerator(req.ip),
   handler: rateLimitHandler,
+  store: sharedStore,
 });
 
 module.exports = { loginLimiter, apiLimiter, refreshLimiter, publicLeadLimiter };

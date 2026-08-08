@@ -45,11 +45,24 @@ app.use(
 app.use(express.json());
 app.use(morgan(process.env.NODE_ENV === "production" ? "combined" : "dev"));
 
+// 🩹 [Scalability fix] الـhealth endpoint القديم كان دايماً بيرجع "ok" حتى
+// لو قاعدة البيانات فعلياً مقطوعة - يعني لو Render (أو أي auto-scaler/load
+// balancer قدام أكثر من instance مستقبلاً) بيعتمد على /health عشان يقرر
+// أي instance حية، كان ممكن يفضل يوجّه ترافيك لـinstance عاجزة عن خدمة أي
+// طلب حقيقي (كل طلب بيوصلها هيفشل بـMONGO_SERVER_SELECTION_TIMEOUT_MS).
+// هلق منتحقق فعلياً من mongoose.connection.readyState (0=disconnected,
+// 1=connected, 2=connecting, 3=disconnecting) - ومنرجع 503 لو مش 1، عشان
+// أي health check حقيقي (Render أو غيره) يقدر يتصرف صح. ما منكشف أي تفاصيل
+// حساسة (URI، أسماء سيرفرات...) بالرد.
+const mongoose = require("mongoose");
 app.get("/health", (req, res) => {
   const cloudinaryService = require("./services/cloudinary.service");
   const pushService = require("./services/push.service");
-  res.json({
-    status: "ok",
+  const dbState = mongoose.connection.readyState;
+  const dbOk = dbState === 1;
+  res.status(dbOk ? 200 : 503).json({
+    status: dbOk ? "ok" : "degraded",
+    database: dbOk ? "connected" : "unavailable",
     integrations: {
       cloudinary: cloudinaryService.isConfigured(),
       redisCache: Boolean(process.env.REDIS_URL),

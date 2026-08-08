@@ -51,6 +51,23 @@ const activeChats = new Map();
 
 const WEBCHAT_JID_SUFFIX = "@webchat";
 
+// 🩹 [Scalability - Chat performance / spam protection] حد أقصى بسيط على
+// حجم الرسالة (حرف) وعدد الرسائل بالثانية لكل socket - قبل هيك ما كان في
+// أي حد، فمستخدم واحد (أو بوت هجوم) قادر يبعت آلاف الرسائل/ثانية وكل وحدة
+// فيهم بتعمل query على WebChatMessage (clientMsgId check) + write + استدعاء
+// كامل handleIncomingMessage - أول شي بيسبب Database Overload تحت حمل.
+const MAX_MESSAGE_LENGTH = 2000;
+const MESSAGE_RATE_WINDOW_MS = 10000; // نافذة 10 ثواني
+const MESSAGE_RATE_MAX = 15; // بحد أقصى 15 رسالة كل 10 ثواني لكل عميل (~1.5/ثانية) - كافي لأي محادثة بشرية حقيقية
+
+function isRateLimited(socket) {
+  const now = Date.now();
+  const timestamps = (socket.data._msgTimestamps || []).filter((t) => now - t < MESSAGE_RATE_WINDOW_MS);
+  timestamps.push(now);
+  socket.data._msgTimestamps = timestamps;
+  return timestamps.length > MESSAGE_RATE_MAX;
+}
+
 function isValidWebChatId(id) {
   return typeof id === "string" && /^web_[a-f0-9-]{20,}@webchat$/.test(id);
 }
@@ -98,11 +115,55 @@ async function sendAdminMessage({ waId, establishmentId, text, establishmentName
   }
 }
 
+// 🩹 [Scalability - Horizontal scaling] activeChats/webChatSockets فوق هوي
+// In-Memory Map جوا الـprocess الواحد - لو شغّلنا أكتر من instance واحد
+// (المطلوب أصلاً بالقسم 12/13 عشان نوصل لـ2000-5000 مستخدم)، socket.io
+// بشكل افتراضي بيستخدم In-Memory Adapter، فـbroadcast/emit من instance
+// لعميل متصل بـinstance تانية ببساطة ما بتوصله إطلاقاً - يعني رسائل
+// الأدمن (sendAdminMessage) ورسائل البوت ممكن تضيع بصمت حسب أي instance
+// وقع عليها العميل. الحل القياسي: Redis Adapter - كل الـinstances
+// بتشترك بنفس قناة الـpub/sub، فالـbroadcast بيوصل صح بغض النظر عن أي
+// instance متصل فيها العميل فعلياً. مفعّل فقط لو REDIS_URL موجودة (نفس
+// فلسفة باقي الميزات الاختيارية بالمشروع - cache.service.js) - بدون
+// Redis، الشات بيشتغل عادي بس على instance واحدة بس (زي ما هو حالياً).
+async function attachRedisAdapter(io) {
+  if (!process.env.REDIS_URL) return;
+  try {
+    const { Redis } = require("ioredis");
+    const { createAdapter } = require("@socket.io/redis-adapter");
+    const pubClient = new Redis(process.env.REDIS_URL);
+    const subClient = pubClient.duplicate();
+    pubClient.on("error", (err) => console.error("webChat.service: Redis pub client error:", err.message));
+    subClient.on("error", (err) => console.error("webChat.service: Redis sub client error:", err.message));
+    io.adapter(createAdapter(pubClient, subClient));
+    console.log("webChat.service: Socket.io Redis Adapter مفعّل (جاهز لـHorizontal Scaling).");
+  } catch (err) {
+    // فشل الاتصال بـRedis ما لازم يمنع تشغيل الشات - بيرجع لوضع instance
+    // واحدة عادي، بس بدون دعم Horizontal Scaling لحد ما تنحل مشكلة Redis
+    console.error("webChat.service: تعذّر تفعيل Redis Adapter، الشات هيشتغل بوضع instance واحدة:", err.message);
+  }
+}
+
 function initWebChat(server) {
   io = new Server(server, {
     path: "/socket.io",
     cors: { origin: process.env.CLIENT_ORIGIN || "*", credentials: true },
+    // 🩹 [Scalability] حد أقصى لحجم أي رسالة socket.io وحدة (بايت) - بدون
+    // هاد، عميل واحد (أو هجوم) قادر يبعت payload ضخم (ميجابايتات) بكل
+    // رسالة ويستهلك RAM/Bandwidth عالسيرفر بسرعة تحت حمل عالي
+    maxHttpBufferSize: 100 * 1024, // 100KB كافي جداً لرسائل نصية + بيانات join
+    // connectionStateRecovery: بيسمح لـsocket.io يسترجع الحالة (missed
+    // events) تلقائياً عند reconnect سريع (خصوصاً على الموبايل - تبديل
+    // شبكة، قفل شاشة قصير...) بدل ما يعيد "join" كامل من الصفر في كل مرة -
+    // بيقلل الضغط على Database (Establishment.findOne + WebChatMessage
+    // history query) وقت Reconnect Storm
+    connectionStateRecovery: {
+      maxDisconnectionDuration: 2 * 60 * 1000,
+      skipMiddlewares: true,
+    },
   });
+
+  attachRedisAdapter(io);
 
   io.on("connection", (socket) => {
     socket.on("join", async ({ slug, chatId, viaQr, referralCode, geo } = {}) => {
@@ -188,6 +249,19 @@ function initWebChat(server) {
       const waId = socket.data.waId;
       if (!waId || !text || !text.trim()) {
         if (typeof ack === "function") ack({ ok: false });
+        return;
+      }
+
+      // 🩹 [Scalability - Chat performance / spam protection] قبل أي شي
+      // (وقبل أي query على قاعدة البيانات): تحقق من طول الرسالة وسرعة
+      // الإرسال. لو تجاوز الحد، منرفض بهدوء (ack ok:false) بدون ما نكمل -
+      // هيك ما بيوصل ضغط لقاعدة البيانات ولا لـhandleIncomingMessage أصلاً
+      if (text.length > MAX_MESSAGE_LENGTH) {
+        if (typeof ack === "function") ack({ ok: false, reason: "message_too_long" });
+        return;
+      }
+      if (isRateLimited(socket)) {
+        if (typeof ack === "function") ack({ ok: false, reason: "rate_limited" });
         return;
       }
 

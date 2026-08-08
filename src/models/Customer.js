@@ -24,10 +24,17 @@ const customerSchema = new mongoose.Schema(
     // معرّف واتساب الكامل (Baileys JID، مثلاً 9725xxxxxxxx@s.whatsapp.net) -
     // بنحتاجه عشان نقدر نبعت رسائل استباقية للعميل من الداشبورد (مش بس رد
     // على رسالة وارد) - بيتحدّث تلقائياً كل ما تواصل العميل مع البوت
+    // 🩹 [Scalability fix] كان هاد الحقل بدون index رغم إنه بيتفحص على كل
+    // اتصال شات ويب (Customer.exists({ waId }) بـ webChat.service.js عند كل
+    // "join") - يعني كل فتحة تاب/reconnect كانت بتعمل Collection Scan كامل
+    // على كل عملاء المنصة (مش بس منشأة وحدة). مع آلاف العملاء وعشرات/مئات
+    // الاتصالات بالثانية وقت Reconnect Storm، هاد كان أول Bottleneck حقيقي
+    // بقاعدة البيانات - index بسيط هون بيحوّلها لـO(log n) بدل O(n).
     waId: {
       type: String,
       default: null,
       trim: true,
+      index: true,
     },
     // صورة البروفايل - العميل بيرفعها بنفسه من تبويب "حسابي" بشات الويب
     avatarUrl: {
