@@ -27,7 +27,7 @@ const footerConfigSchema = z
       .object({
         instagram: z.string().trim().url().nullable().optional().or(z.literal("")),
         facebook: z.string().trim().url().nullable().optional().or(z.literal("")),
-        twitter: z.string().trim().url().nullable().optional().or(z.literal("")),
+        tiktok: z.string().trim().url().nullable().optional().or(z.literal("")),
       })
       .partial()
       .optional(),

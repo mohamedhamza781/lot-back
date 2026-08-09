@@ -82,7 +82,7 @@ const establishmentSchema = new mongoose.Schema(
       socialLinks: {
         instagram: { type: String, trim: true, default: null },
         facebook: { type: String, trim: true, default: null },
-        twitter: { type: String, trim: true, default: null },
+        tiktok: { type: String, trim: true, default: null },
       },
     },
     city: {
