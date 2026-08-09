@@ -83,10 +83,15 @@ function configure({ sendMessage }) {
   sendMessageFn = sendMessage;
 }
 
-// بتتنادى بعد ما نبعت رسالة تأكيد التسجيل (جديد أو رجوع) - بتجدول طلب صورة الوجبة
-async function schedulePhotoRequest({ customerId, establishmentId, waId }) {
+// بتتنادى بعد ما نبعت رسالة تأكيد التسجيل (جديد أو رجوع) - بتجدول طلب صورة الوجبة.
+// "baseAt" (اختياري): اللحظة يلي لازم نحسب الـ15 دقيقة ابتداءً منها - افتراضياً
+// دلوقتي (Date.now())، بس بمسار التسجيل الجديد (اسم/رقم) بنمرر لحظة "قراءة
+// QR" الفعلية (أول تواصل) بدل هيك، عشان وقت تعبئة الفورم ما يأخر الرسالة عن
+// الـ15 دقيقة المتفق عليها من لحظة المسح - شوف qrScannedAt بـWhatsAppSession
+async function schedulePhotoRequest({ customerId, establishmentId, waId, baseAt }) {
   const { VisitFollowUp } = require("../models");
-  const scheduledAt = new Date(Date.now() + withJitter(PHOTO_REQUEST_DELAY_MS));
+  const base = baseAt instanceof Date && !Number.isNaN(baseAt.getTime()) ? baseAt : new Date();
+  const scheduledAt = new Date(base.getTime() + withJitter(PHOTO_REQUEST_DELAY_MS));
   await VisitFollowUp.create({
     customerId,
     establishmentId,

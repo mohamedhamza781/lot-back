@@ -166,7 +166,7 @@ function initWebChat(server) {
   attachRedisAdapter(io);
 
   io.on("connection", (socket) => {
-    socket.on("join", async ({ slug, chatId, viaQr, referralCode, geo } = {}) => {
+    socket.on("join", async ({ slug, chatId, viaQr, referralCode, geo, qrScannedAt } = {}) => {
       try {
         const establishment = await Establishment.findOne({ slug, isActive: true });
         if (!establishment) {
@@ -189,6 +189,13 @@ function initWebChat(server) {
         // تحت)، وبيعتمد عليها whatsapp.service.js عشان يقرر يحسب "زيارة
         // جديدة" فعلاً ولا لأ - شوف isValidQrVisit هناك
         socket.data.viaQr = Boolean(viaQr);
+        // لحظة تحميل الصفحة بالفرونت إند (pageLoadAtRef بـWebChat.jsx) -
+        // أقرب تقريب متوفر عنّا للحظة "قراءة QR" الفعلية (قبل حتى ما يعبّي
+        // العميل فورم الاسم/الرقم). بتنمرّر مع أول client_message (fakeMsg
+        // تحت) عشان whatsapp.service.js يقدر يجدول رسالة طلب صورة الوجبة
+        // من هاي اللحظة بالضبط بدل لحظة إتمام التسجيل - شوف resolveQrScannedAt
+        // هناك (بيرفض قيم غير منطقية ويرجع الوقت الحالي بدلها بهيك الحالة)
+        socket.data.qrScannedAt = typeof qrScannedAt === "string" ? qrScannedAt : null;
         // موقع جغرافي (اختياري، من navigator.geolocation بالمتصفح لو
         // العميل وافق على الصلاحية) - حماية إضافية ضد نسخ رابط الـQR
         // الثابت واستخدامه من غير مكان الفرع (شوف isValidQrVisit
@@ -327,6 +334,7 @@ function initWebChat(server) {
         _geo: socket.data.geo || null,
         _referralCode: socket.data.referralCode || null,
         _defaultEstablishmentId: socket.data.establishmentId,
+        _qrScannedAt: socket.data.qrScannedAt || null,
       };
 
       await saveMessage({ waId, establishmentId: socket.data.establishmentId, from: "me", text: text.trim(), clientMsgId });

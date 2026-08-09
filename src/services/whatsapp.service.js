@@ -363,6 +363,22 @@ async function isValidQrVisit(msg, establishmentId, { requireInChatRescan = fals
   return true;
 }
 
+// بتتحقق إنه توقيت "قراءة QR" الجاي من الفرونت إند (شات الويب، msg._qrScannedAt)
+// منطقي فعلاً قبل ما نعتمد عليه بجدولة رسالة طلب صورة الوجبة - وإلا (مستقبلي،
+// أو أقدم من ساعة كاملة - يمكن ساعة جهاز العميل غلط أو تلاعب متعمّد بالقيمة
+// المرسلة بالـsocket) بنرجع الوقت الحالي بدلها كـfallback آمن. بواتساب أصلاً
+// ما بيوصل _qrScannedAt (undefined)، فبترجع الوقت الحالي دايماً - أقرب تقريب
+// متوفر عنّا لحظة المسح الحقيقية.
+const MAX_QR_SCAN_BACKDATE_MS = 60 * 60 * 1000; // ساعة كحد أقصى
+function resolveQrScannedAt(rawValue) {
+  if (!rawValue) return new Date();
+  const parsed = new Date(rawValue);
+  if (Number.isNaN(parsed.getTime())) return new Date();
+  const now = Date.now();
+  if (parsed.getTime() > now || now - parsed.getTime() > MAX_QR_SCAN_BACKDATE_MS) return new Date();
+  return parsed;
+}
+
 async function handleIncomingMessage(msg) {
   if (!msg.message) return; // رسائل نظامية (حذف، تفاعل...) بدون محتوى فعلي
 
@@ -443,7 +459,7 @@ async function handleIncomingMessage(msg) {
     // الحالة الصح (awaiting_photo) بنفسهم مباشرة. كنا قبل هيك دايماً
     // نصفّرها لـ"idle" هون بعد الاستدعاء مباشرة - يعني حتى لو الفنكشن فوق
     // حطت الحالة صح، كنا منمسحها وننسف الشغل فوراً بنفس اللحظة.
-    await completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode: session.pendingReferralCode });
+    await completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode: session.pendingReferralCode, qrScannedAt: session.qrScannedAt });
     return;
   }
 
@@ -505,7 +521,7 @@ async function handleIncomingMessage(msg) {
     }
     // 🩹 نفس تفسير التعليق المطابق فوق - ما عاد منصفّر الجلسة هون، صارت
     // مسؤولية completeFirstVisitRegistration تحطها صح مباشرة.
-    await completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode: session.pendingReferralCode });
+    await completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode: session.pendingReferralCode, qrScannedAt: session.qrScannedAt });
     return;
   }
 
@@ -598,9 +614,17 @@ async function handleIncomingMessage(msg) {
     }
 
     // عميل جديد كلياً - منسأله عن اسمه ومنخزن حالة المحادثة
+    // لحظة "قراءة QR" الفعلية (شوف qrScannedAt بموديل WhatsAppSession) -
+    // بشات الويب بتوصل جاهزة من الفرونت إند (msg._qrScannedAt، وقت تحميل
+    // الصفحة فعلياً - شوف pageLoadAtRef بـWebChat.jsx)، وبواتساب ما في
+    // زرار "قراءة" منفصل عندنا فبنعتبر أول رسالة توصلنا هي أقرب تقريب
+    // (نفس اللحظة). resolveQrScannedAt بترفض أي قيمة غير منطقية (مستقبلية،
+    // أو قديمة جداً - أكتر من ساعة - يمكن تلاعب أو ساعة جهاز غلط) وترجع
+    // الوقت الحالي بدلها بهيك الحالات.
+    const qrScannedAt = resolveQrScannedAt(msg._qrScannedAt);
     await WhatsAppSession.findOneAndUpdate(
       { waId },
-      { waId, establishmentId: establishment._id, state: "awaiting_name", pendingReferralCode: referralCodeStr, lastMessageAt: new Date() },
+      { waId, establishmentId: establishment._id, state: "awaiting_name", pendingReferralCode: referralCodeStr, lastMessageAt: new Date(), qrScannedAt },
       { upsert: true }
     );
     const welcomeMessageText =
@@ -780,7 +804,7 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
 }
 
 // بتكمّل تسجيل أول زيارة للعميل بهاي المنشأة
-async function completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode }) {
+async function completeFirstVisitRegistration({ msg, customer, establishment, waId, referralCode, qrScannedAt }) {
   // 🩹 حماية من تعارض التسجيل المزدوج: ممكن يصير (خصوصاً بشات الويب، لو
   // نفس العميل الحقيقي فتح المتصفح من جهازين/جلستين مختلفتين وعبّى الفورم
   // بكل وحدة قبل ما يكمّل بالأولى) إنه نفس الزبون (نفس رقم الهاتف) توصله
@@ -892,7 +916,7 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
     { upsert: true }
   );
 
-  await followUpService.schedulePhotoRequest({ customerId: customer._id, establishmentId: establishment._id, waId });
+  await followUpService.schedulePhotoRequest({ customerId: customer._id, establishmentId: establishment._id, waId, baseAt: qrScannedAt });
 }
 
 // بيدور على العميل بـ waId أول (معرّف واتساب ثابت وموثوق) قبل الرقم

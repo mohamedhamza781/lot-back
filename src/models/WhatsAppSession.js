@@ -50,6 +50,18 @@ const whatsAppSessionSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    // 🆕 لحظة "قراءة QR"/أول تواصل فعلي لهاي المحاولة الحالية للتسجيل -
+    // بتنحط مرة وحدة لما الجلسة تدخل "awaiting_name" لأول مرة (تسجيل
+    // عميل جديد كلياً)، وبتضل ثابتة خلال باقي خطوات التسجيل (تأكيد
+    // الرقم...). الهدف: جدولة رسالة "طلب صورة الوجبة" (بعد 15 دقيقة)
+    // تنطلق من هاي اللحظة بالضبط - مش من لحظة *إتمام* التسجيل، اللي
+    // ممكن تتأخر شوي حسب وقت تعبئة الاسم/الرقم من طرف العميل. شوف
+    // completeFirstVisitRegistration وfollowUpService.schedulePhotoRequest
+    // بـwhatsapp.service.js لتفاصيل الاستخدام.
+    qrScannedAt: {
+      type: Date,
+      default: null,
+    },
     lastMessageAt: {
       type: Date,
       default: Date.now,
