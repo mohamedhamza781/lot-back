@@ -363,20 +363,20 @@ async function isValidQrVisit(msg, establishmentId, { requireInChatRescan = fals
   return true;
 }
 
-// بتتحقق إنه توقيت "قراءة QR" الجاي من الفرونت إند (شات الويب، msg._qrScannedAt)
-// منطقي فعلاً قبل ما نعتمد عليه بجدولة رسالة طلب صورة الوجبة - وإلا (مستقبلي،
-// أو أقدم من ساعة كاملة - يمكن ساعة جهاز العميل غلط أو تلاعب متعمّد بالقيمة
-// المرسلة بالـsocket) بنرجع الوقت الحالي بدلها كـfallback آمن. بواتساب أصلاً
-// ما بيوصل _qrScannedAt (undefined)، فبترجع الوقت الحالي دايماً - أقرب تقريب
-// متوفر عنّا لحظة المسح الحقيقية.
+// بتحسب لحظة "قراءة QR" الفعلية اعتماداً حصراً على ساعة السيرفر - مش على
+// أي توقيت مطلق جاي من المتصفح (شوف الشرح المفصّل بـWebChat.jsx/pageLoadAtRef
+// ليش هيك بالضبط: ساعة جهاز العميل ممكن تكون مش مضبوطة صح، فلو اعتمدنا
+// توقيت مطلق منه كان ممكن يوصل رسالة طلب صورة الوجبة بسرعة أو حتى فوراً
+// بدل ما تستنى الـ15 دقيقة كاملة). "msAgoRaw" هون فرق زمني بس (كم ملي ثانية
+// مرّت من لحظة تحميل صفحة شات الويب لحد "join") - محسوب بالكامل من ساعة
+// جهاز العميل نفسه (فرق بين قراءتين متتاليتين)، فدقيق بغض النظر عن ضبط
+// ساعته المطلق. بواتساب أصلاً ما في هيك قيمة (undefined)، فبترجع الوقت
+// الحالي دايماً - أقرب تقريب متوفر عنّا هناك للحظة المسح الحقيقية.
 const MAX_QR_SCAN_BACKDATE_MS = 60 * 60 * 1000; // ساعة كحد أقصى
-function resolveQrScannedAt(rawValue) {
-  if (!rawValue) return new Date();
-  const parsed = new Date(rawValue);
-  if (Number.isNaN(parsed.getTime())) return new Date();
-  const now = Date.now();
-  if (parsed.getTime() > now || now - parsed.getTime() > MAX_QR_SCAN_BACKDATE_MS) return new Date();
-  return parsed;
+function resolveQrScannedAt(msAgoRaw) {
+  const msAgo = typeof msAgoRaw === "number" && Number.isFinite(msAgoRaw) ? msAgoRaw : null;
+  if (msAgo === null || msAgo < 0 || msAgo > MAX_QR_SCAN_BACKDATE_MS) return new Date();
+  return new Date(Date.now() - msAgo);
 }
 
 async function handleIncomingMessage(msg) {
@@ -615,13 +615,13 @@ async function handleIncomingMessage(msg) {
 
     // عميل جديد كلياً - منسأله عن اسمه ومنخزن حالة المحادثة
     // لحظة "قراءة QR" الفعلية (شوف qrScannedAt بموديل WhatsAppSession) -
-    // بشات الويب بتوصل جاهزة من الفرونت إند (msg._qrScannedAt، وقت تحميل
-    // الصفحة فعلياً - شوف pageLoadAtRef بـWebChat.jsx)، وبواتساب ما في
+    // بشات الويب بتوصل جاهزة من الفرونت إند (msg._qrScannedMsAgo، فرق
+    // زمني من لحظة تحميل الصفحة فعلياً - شوف pageLoadAtRef بـWebChat.jsx)، وبواتساب ما في
     // زرار "قراءة" منفصل عندنا فبنعتبر أول رسالة توصلنا هي أقرب تقريب
     // (نفس اللحظة). resolveQrScannedAt بترفض أي قيمة غير منطقية (مستقبلية،
     // أو قديمة جداً - أكتر من ساعة - يمكن تلاعب أو ساعة جهاز غلط) وترجع
     // الوقت الحالي بدلها بهيك الحالات.
-    const qrScannedAt = resolveQrScannedAt(msg._qrScannedAt);
+    const qrScannedAt = resolveQrScannedAt(msg._qrScannedMsAgo);
     await WhatsAppSession.findOneAndUpdate(
       { waId },
       { waId, establishmentId: establishment._id, state: "awaiting_name", pendingReferralCode: referralCodeStr, lastMessageAt: new Date(), qrScannedAt },
