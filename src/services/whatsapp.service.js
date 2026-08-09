@@ -343,9 +343,24 @@ async function isValidQrVisit(msg, establishmentId, { requireInChatRescan = fals
     return false;
   }
 
-  const withinRadius = await isWithinBranchRadius(establishmentId, msg._geo);
-  if (withinRadius === false) return false; // بعيد عن كل الفروع المحدّدة إحداثيات - مرفوض
-  return true; // withinRadius === true (قريب فعلاً) أو null (الميزة معطّلة لهاي المنشأة) - نقبل
+  // 🩹 [إصلاح] فحص نطاق الموقع الجغرافي بس منطبّقه على "زيارة متكررة" (مسح
+  // QR جوا الشات، requireInChatRescan === true) - مش على "التسجيل الأول"
+  // (requireInChatRescan === false). ليش: الهدف الموثّق فوق (isWithinBranchRadius)
+  // هو منع حدا يعيد استخدام رابط QR خارجي محفوظ من مكان بعيد كل ١٢ ساعة -
+  // هاد خطر خاص بالزيارات *المتكررة* بس، ما بينطبق على التسجيل الأول
+  // إطلاقاً (بيصير مرة وحدة بالعمر لكل عميل، مش قابل للتكرار أصلاً).
+  // قبل هالإصلاح، كان الفحص مطبّق على التسجيل الأول كمان - فأي عميل ما
+  // وصل موقعه الجغرافي بسرعة كافية (رفض الصلاحية، تأخّر GPS داخل مبنى
+  // مغلق وين الدقة عادةً أسوأ بكثير من ٣٠٠ متر، أو المتصفح ما دعمها) كان
+  // يترفض تسجيله بالكامل ويرجعله "لازم تمسح رمز QR" رغم إنه فعلاً ماسحه
+  // - مشكلة حقيقية صارت تصيب عملاء حقيقيين (أندرويد وحتى متصفح عادي بلا
+  // أي اختصار PWA)، مش بس آيفون. هلق التسجيل الأول بيتقبل بمجرد وصوله من
+  // رابط QR حقيقي (msg._viaQr)، بدون ما يعتمد على دقة/توفر GPS إطلاقاً.
+  if (requireInChatRescan) {
+    const withinRadius = await isWithinBranchRadius(establishmentId, msg._geo);
+    if (withinRadius === false) return false; // بعيد عن كل الفروع المحدّدة إحداثيات - مرفوض
+  }
+  return true;
 }
 
 async function handleIncomingMessage(msg) {
