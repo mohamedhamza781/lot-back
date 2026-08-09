@@ -640,8 +640,16 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
   // جديدة تُحسب لوحدها) - وبعد ما تنتهي النافذة، أي تواصل جديد يُحسب
   // كزيارة مستقلة. ١٢ ساعة افتراضياً (قابلة للتعديل عن طريق متغير
   // البيئة VISIT_WINDOW_HOURS لو احتجتوا قيمة مختلفة لاحقاً).
+  // ⚠️ NEW_VISIT_COOLDOWN_MINUTES (بالدقايق) - متغير بيئة للتجربة بس
+  // (موجود حالياً بالـ.env بقيمة 3 دقايق عشان نقدر نجرب "زيارة جديدة"
+  // بسرعة بدل ما نستنى 12 ساعة). لو موجود بالـ.env بياخذ أولوية على
+  // VISIT_WINDOW_HOURS. **لازم يتشال (يُحذف) من الـ.env قبل نزول
+  // التجربة الفعلية للعميل**، وإلا أي عميل رح يقدر ياخذ زيارة جديدة
+  // (ونقاطها) كل 3 دقايق بس بمسح QR جوا الشات، مش كل 12 ساعة.
   const VISIT_WINDOW_HOURS_DEFAULT = 12;
-  const VISIT_WINDOW_MS = process.env.VISIT_WINDOW_HOURS
+  const VISIT_WINDOW_MS = process.env.NEW_VISIT_COOLDOWN_MINUTES
+    ? Number(process.env.NEW_VISIT_COOLDOWN_MINUTES) * 60 * 1000
+    : process.env.VISIT_WINDOW_HOURS
     ? Number(process.env.VISIT_WINDOW_HOURS) * 60 * 60 * 1000
     : VISIT_WINDOW_HOURS_DEFAULT * 60 * 60 * 1000;
   const msSinceLastVisit = profile.lastVisitAt ? Date.now() - profile.lastVisitAt.getTime() : Infinity;
