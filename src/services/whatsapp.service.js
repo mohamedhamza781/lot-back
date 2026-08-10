@@ -792,6 +792,7 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
       pendingName: null,
       pendingReferralCode: null,
       lastMessageAt: new Date(),
+      photoRequestSentAt: null,
     },
     { upsert: true }
   );
@@ -912,6 +913,7 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
       pendingName: null,
       pendingReferralCode: null,
       lastMessageAt: new Date(),
+      photoRequestSentAt: null,
     },
     { upsert: true }
   );
@@ -935,8 +937,21 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
 
   const imageMessage = msg.message?.imageMessage;
   if (!imageMessage && !msg._webImageUrl) {
-    // ما بعتش صورة - منعيد بعتله نفس رسالة طلب الصورة الأصلية بالحرف
-    // (مش رسالة تصحيح مختلفة)، بنفس منطق التذكير المتكرر
+    // 🩹 الحالة صارت "awaiting_photo" فوراً وقت التسجيل (قبل ما توصل رسالة
+    // "ابعت صورة الوجبة" الفعلية بـ15 دقيقة - شوف الشرح المفصّل بموديل
+    // WhatsAppSession/photoRequestSentAt) - عشان نقدر نستقبل الصورة صح لو
+    // العميل بعتها من راسه بدري. بس هيك معناه أي رسالة نص عادي (شكر،
+    // رياكشن، "تمام"...) بيبعتها العميل خلال هاي الفترة الصامتة كانت قبل
+    // هيك بتتفسر غلط كـ"محاولة صورة فشلت" وترجع تبعتله نص الطلب فوراً -
+    // يعني كان يبين للعميل إنه "طلب الصورة طلع بسرعة" فور التسجيل لمجرد
+    // إنه رد بأي شي، مش فعلياً قبل الـ15 دقيقة. فهلق: لو الرسالة الفعلية
+    // لسا ما انبعتت (photoRequestSentAt لسا null)، منتجاهل أي رد نصي
+    // بصمت بدل ما نرجع نطلب الصورة قبل وقتها.
+    if (!session.photoRequestSentAt) return;
+
+    // ما بعتش صورة (وهاد بعد ما توصلته الرسالة الفعلية فعلاً) - منعيد
+    // بعتله نفس رسالة طلب الصورة الأصلية بالحرف (مش رسالة تصحيح مختلفة)،
+    // بنفس منطق التذكير المتكرر
     const est = await Establishment.findById(session.establishmentId);
     const originalText = followUpService.MESSAGES.meal_photo_request({
       customerName: customer.name || "",

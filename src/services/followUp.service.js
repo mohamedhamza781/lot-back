@@ -402,6 +402,10 @@ async function processDueFollowUps() {
           establishmentId: followUp.establishmentId,
           state: STATE_BY_TYPE[followUp.type],
           lastMessageAt: new Date(),
+          // بس لطلب صورة الوجبة تحديداً - عشان نميّز "توصلت الرسالة
+          // الفعلية هلق" عن الفترة الصامتة قبلها (شوف الشرح بموديل
+          // WhatsAppSession/photoRequestSentAt وhandlePhotoResponse)
+          ...(followUp.type === "meal_photo_request" ? { photoRequestSentAt: new Date() } : {}),
         },
         { upsert: true }
       );
