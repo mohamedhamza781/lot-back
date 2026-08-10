@@ -168,6 +168,16 @@ const getManifest = asyncHandler(async (req, res) => {
     ],
   };
 
+  // 🩹 [إصلاح] بعض نسخ سفاري/WebKit بتكاش ملف الـmanifest بشكل عدواني
+  // (أحياناً حتى لو تغيّر الـquery string متل cid=... هون) - فلو العميل
+  // فتح الصفحة قبل ما يسجّل (منيجيب manifest بدون cid)، وبعدين سجّل
+  // وحاول يثبّت الاختصار، ممكن سفاري يرجع يستخدم نسخة قديمة مخبّأة من
+  // manifest.json (من أول زيارة، بدون cid) بدل ما يجيب النسخة الجديدة
+  // فعلياً رغم إنه الرابط تغيّر بالـ<link> tag. منمنع أي تخزين مؤقت هون
+  // (سيرفر/متصفح/أي طبقة وسيطة) صراحة عشان نضمن نسخة طازة دايماً.
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.set("Pragma", "no-cache");
+  res.set("Expires", "0");
   res.set("Content-Type", "application/manifest+json");
   return res.status(200).json(manifest);
 });
