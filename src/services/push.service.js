@@ -22,7 +22,7 @@ function getPublicKey() {
 
 // بتتنادى من الفرونت إند بعد ما العميل يوافق على الإشعارات ويشترك - بنخزن
 // اشتراكه (كل جهاز/متصفح إله اشتراك منفصل، endpoint فريد لكل وحدة)
-async function saveSubscription({ waId, establishmentId, subscription }) {
+async function saveSubscription({ waId, establishmentId, subscription, url }) {
   await PushSubscription.findOneAndUpdate(
     { endpoint: subscription.endpoint },
     {
@@ -30,6 +30,7 @@ async function saveSubscription({ waId, establishmentId, subscription }) {
       establishmentId,
       endpoint: subscription.endpoint,
       keys: subscription.keys,
+      url: url || "/",
     },
     { upsert: true, new: true }
   );
@@ -48,11 +49,10 @@ async function sendPush(waId, { title, body }) {
   const subscriptions = await PushSubscription.find({ waId });
   if (subscriptions.length === 0) return false;
 
-  const payload = JSON.stringify({ title, body });
-
   await Promise.all(
     subscriptions.map(async (sub) => {
       try {
+        const payload = JSON.stringify({ title, body, url: sub.url || "/" });
         await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload);
       } catch (err) {
         // 410/404 يعني الاشتراك ماعاد صالح (العميل ألغى الإذن أو مسح
@@ -84,12 +84,12 @@ async function sendPushToEstablishment(establishmentId, { title, body }, waIds =
   const subscriptions = await PushSubscription.find(query);
   if (subscriptions.length === 0) return 0;
 
-  const payload = JSON.stringify({ title, body });
   let sent = 0;
 
   await Promise.all(
     subscriptions.map(async (sub) => {
       try {
+        const payload = JSON.stringify({ title, body, url: sub.url || "/" });
         await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload);
         sent += 1;
       } catch (err) {

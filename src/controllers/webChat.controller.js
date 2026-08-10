@@ -191,7 +191,12 @@ const subscribePush = asyncHandler(async (req, res) => {
     throw new ApiError(400, "بيانات الاشتراك غير مكتملة");
   }
 
-  await pushService.saveSubscription({ waId: chatId, establishmentId: establishment._id, subscription });
+  await pushService.saveSubscription({
+    waId: chatId,
+    establishmentId: establishment._id,
+    subscription,
+    url: `/chat/${establishment.slug}?cid=${encodeURIComponent(chatId)}`,
+  });
   return ApiResponse(res, 200, null, "تم تفعيل الإشعارات");
 });
 
