@@ -301,6 +301,19 @@ const getAccount = asyncHandler(async (req, res) => {
     ? (lastVisit.signupPoints || 0) + (lastVisit.visitPoints || 0) + (lastVisit.mealPhotoPoints || 0) + (lastVisit.ratingPoints || 0)
     : 0;
 
+  // 🩹 [جديد] كوبونات عامة (customerId: null) ممكن تكون مربوطة بحد أدنى
+  // نقاط (minPointsRequired - شوف معادلة "خصم النسبة المئوية" الديناميكية
+  // بـPointsRule/pointsRule.controller.js). بنفلترها هون حسب رصيد العميل
+  // الحالي - تقييم حي بكل مرة يفتح فيها تبويب "حسابي"، فلو زاد رصيده لاحقاً
+  // ووصل للحد، بتظهر إله تلقائياً بدون أي تدخل يدوي. الكوبونات الشخصية
+  // (customerId محدد) ما إلها هاد الشرط أصلاً (minPointsRequired: 0 دايماً
+  // إلها).
+  const currentPointsBalance = profile?.pointsBalance || 0;
+  const visibleCoupons = coupons.filter((c) => {
+    if (c.customerId) return true; // كوبون شخصي - يظهر دايماً
+    return (c.minPointsRequired || 0) <= currentPointsBalance;
+  });
+
   return ApiResponse(res, 200, {
     registered: true,
     customer: { name: customer.name, phone: customer.phone, avatarUrl: customer.avatarUrl || null },
@@ -322,7 +335,7 @@ const getAccount = asyncHandler(async (req, res) => {
       pointsAwarded: p.pointsAwarded,
       createdAt: p.createdAt,
     })),
-    coupons: coupons.map((c) => ({
+    coupons: visibleCoupons.map((c) => ({
       id: c._id,
       code: c.code,
       description: c.description,

@@ -59,12 +59,26 @@ const couponSchema = new mongoose.Schema(
     expiresAt: { type: Date, default: null },
 
     isActive: { type: Boolean, default: true },
+
+    // 🩹 [جديد] أقل رصيد نقاط لازم يكون عند العميل عشان يشوف/يستخدم هاد
+    // الكوبون - بتنطبق بس على الكوبونات العامة (customerId: null). مستخدمة
+    // من معادلة "خصم بالنسبة المئوية" الديناميكية (PointsRule.percentageRedemption)
+    // عشان كوبون واحد عام يظهر تلقائياً بس لعملاء وصل رصيدهم للحد المطلوب،
+    // بدون ما نحتاج ننشئ نسخة منفصلة لكل عميل ولا نشغّل job دوري - شوف
+    // getAccount بـwebChat.controller.js لمنطق الفلترة. 0 = بلا شرط (السلوك
+    // القديم لأي كوبون عام).
+    minPointsRequired: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true }
 );
 
-// كود فريد بكل منشأة (نفس الكود ممكن يتكرر بمنشآت مختلفة)
-couponSchema.index({ establishmentId: 1, code: 1 }, { unique: true });
+// 🩹 [تعديل] كان الكود فريد بمجرد {establishmentId, code} بس - هاد كان
+// يمنع إصدار نفس نص الكود لعدة عملاء مختلفين (كوبونات شخصية بنفس الكود
+// المشترك، مطلوبة لهدية النسبة المئوية لما "applyTo: selected"). صرنا
+// نسمح بتكرار نص الكود طالما customerId مختلف - وبضل الكود فريد لنفس
+// العميل تحديداً (أو بين الكوبونات العامة customerId:null) عشان ما يصير
+// تكرار حقيقي مربك.
+couponSchema.index({ establishmentId: 1, code: 1, customerId: 1 }, { unique: true });
 
 // بيتأكد إذا الكوبون صالح للاستخدام هلق (مفعّل + ما انتهى + ما وصل الحد الأقصى)
 couponSchema.methods.isValidNow = function () {

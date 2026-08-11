@@ -41,6 +41,33 @@ const pointsRuleSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+
+    // === معادلة خصم بالنسبة المئوية (إضافية - منفصلة عن معادلة الخصم
+    // النقدي pointsPerCurrencyDiscount فوق) ===
+    // مثال: "كل 100 نقطة = خصم 5%". العميل يلي رصيده >= pointsRequired
+    // بيصير مؤهّل تلقائياً (طالما enabled=true وapplyTo="all") للهدية -
+    // بتظهر إله بتبويب "الهدايا" بشات الويب بدون أي تدخل يدوي كل مرة
+    // (شوف Coupon.minPointsRequired + getAccount بـwebChat.controller.js).
+    // applyTo="selected" بيلغي شرط النقاط كلياً ويحصر الهدية بعملاء معيّنين
+    // صاحب المطعم اختارهم يدوياً بغض النظر عن رصيدهم.
+    percentageRedemption: {
+      enabled: { type: Boolean, default: false },
+      // كل ما وصل رصيد العميل لهاد الحد، يصير مؤهّل للهدية
+      pointsRequired: { type: Number, default: 100, min: 1 },
+      // نسبة الخصم الممنوحة (0-100)
+      percentValue: { type: Number, default: 5, min: 0, max: 100 },
+      // كود الكوبون المشترك (نفس الكود لكل العملاء المؤهلين - شوف
+      // Coupon.code + الفهرس الجديد {establishmentId, code, customerId})
+      couponCode: { type: String, trim: true, uppercase: true, default: "" },
+      // "all": أي عميل يوصل رصيده pointsRequired تلقائياً (تقييم حي، بدون
+      // جدولة/job) | "selected": بس العملاء المحددين بـselectedCustomerIds
+      applyTo: { type: String, enum: ["all", "selected"], default: "all" },
+      selectedCustomerIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Customer" }],
+      // معرّف الكوبون العام (customerId: null) يلي منشئ/بيتحدّث تلقائياً
+      // لما applyTo="all" - محفوظ هون عشان نقدر نحدّثه أو نعطّله بدل ما
+      // ننشئ كوبون جديد كل مرة تنحفظ فيها المعادلة
+      publicCouponId: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon", default: null },
+    },
   },
   { timestamps: true }
 );
