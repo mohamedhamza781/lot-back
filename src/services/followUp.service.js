@@ -150,6 +150,124 @@ async function scheduleVisitEndCheck({ customerId, establishmentId, waId }) {
   });
 }
 
+// 🩹 [جديد] بترجع مدة "نافذة الزيارة" بالميلي ثانية - نفس القيمة يلي
+// whatsapp.service.js بيستخدمها (handleReturnVisit) عشان يقرر إذا مسح QR
+// جديد لازم يُحسب "زيارة جديدة" منفصلة أو لسا جزء من نفس الزيارة الحالية.
+// نقلناها هون (مكان واحد) بدل ما تتكرر بملفين، عشان القيمتين يضلوا متطابقتين
+// دايماً مهما اتغيّر متغير البيئة - whatsapp.service.js بيستدعي هاي الدالة
+// بدل ما يحسبها لحاله.
+// ⚠️ نفس ملاحظة NEW_VISIT_COOLDOWN_MINUTES يلي كانت بـwhatsapp.service.js:
+// متغير بيئة للتجربة بس (بالدقايق، لتجربة "زيارة جديدة" بسرعة بدل ما نستنى
+// 12 ساعة) - **لازم يتشال من الـ.env قبل نزول التجربة الفعلية للعميل**،
+// وإلا أي عميل رح يقدر ياخذ زيارة جديدة (ونقاطها) بفاصل قصير جداً.
+function getVisitWindowMs() {
+  const VISIT_WINDOW_HOURS_DEFAULT = 12;
+  return process.env.NEW_VISIT_COOLDOWN_MINUTES
+    ? Number(process.env.NEW_VISIT_COOLDOWN_MINUTES) * 60 * 1000
+    : process.env.VISIT_WINDOW_HOURS
+    ? Number(process.env.VISIT_WINDOW_HOURS) * 60 * 60 * 1000
+    : VISIT_WINDOW_HOURS_DEFAULT * 60 * 60 * 1000;
+}
+
+// 🩹 [جديد] كم وقت قبل نهاية نافذة الـ12 ساعة نبعت "ملخص الزيارة" تلقائياً
+// لو العميل ما أكد صراحة إنه خلص (شوف scheduleVisitAutoClose تحت) - نص
+// ساعة افتراضياً ("قبل انتهاء النافذة بشوي" بالظبط زي ما اتفقنا)
+const AUTO_CLOSE_BEFORE_WINDOW_MS = 30 * 60 * 1000; // نص ساعة
+
+// 🩹 [جديد] بتتنادى فوراً لحظة ما تُحسب الزيارة (تسجيل جديد أو زيارة راجعة،
+// شوف handleReturnVisit/completeFirstVisitRegistration بـwhatsapp.service.js)
+// - بتجدول "إغلاق تلقائي" للزيارة (نفس رسالة ملخص النقاط النهائي) قبل ما
+// تنتهي نافذة الـ12 ساعة بنص ساعة تقريباً. الهدف: لو العميل ما رد على
+// سلسلة الرسائل كلها (أو رد على بعضها وطنّش الباقي) وما أكد صراحة "خلصت
+// زيارتي"، منبعتله بروحنا ملخص نقاطه قبل ما تفتح نافذة زيارة جديدة (يقدر
+// يمسح QR من جديد بعد 12 ساعة بغض النظر) - وهاد كمان بيسهّل رصد مين فعلياً
+// تفاعل مع الرسائل عشان نتواصل معه، بدل ما تضيع الزيارة بصمت لو ما جاوب
+// "نعم" أبداً.
+async function scheduleVisitAutoClose({ customerId, establishmentId, waId }) {
+  const { VisitFollowUp } = require("../models");
+  const delayMs = Math.max(getVisitWindowMs() - AUTO_CLOSE_BEFORE_WINDOW_MS, 60 * 1000); // حد أدنى دقيقة (احتياط لو نافذة تجريبية قصيرة جداً)
+  const scheduledAt = new Date(Date.now() + delayMs);
+  await VisitFollowUp.create({
+    customerId,
+    establishmentId,
+    waId,
+    type: "visit_auto_close",
+    scheduledAt,
+  });
+  console.log(`followUp.service: جدولت إغلاق تلقائي لزيارة ${waId} الساعة ${scheduledAt.toLocaleString("ar")} (لو ما أكد إنه خلص قبلها)`);
+}
+
+// 🩹 [جديد] بتتنادى لما العميل يأكد صراحة إنه خلص زيارته (رد "نعم" على
+// "هل انتهت زيارتك؟") - بتلغي الإغلاق التلقائي المجدول، عشان ما يوصله
+// نفس ملخص النقاط مرتين (مرة فورية من رده، ومرة تانية تلقائية بعد ساعات)
+async function cancelPendingVisitAutoClose(waId) {
+  const { VisitFollowUp } = require("../models");
+  await VisitFollowUp.updateMany(
+    { waId, type: "visit_auto_close", status: "pending" },
+    { $set: { status: "cancelled" } }
+  );
+}
+
+// 🩹 [جديد] المنطق المشترك لإرسال "ملخص الزيارة النهائي" (نقاط التسجيل +
+// الصورة + التقييم + الإجمالي + الرصيد الحالي) وإغلاق الزيارة بقاعدة
+// البيانات - مستخدم من مكانين: (1) handleVisitEndResponse بـwhatsapp.service.js
+// لما العميل يأكد صراحة "نعم خلصت"، و(2) هون تحت (processDueFollowUps) لما
+// يوصل موعد الإغلاق التلقائي وما كان أكد بعد. مركزين المنطق بمكان واحد
+// عشان نص الرسالة يضل متطابق تماماً بالحالتين.
+async function finalizeVisit({ customerId, establishmentId, waId }) {
+  const { Customer, Establishment, CustomerProfile, BotVisit, WhatsAppSession } = require("../models");
+  const { formatPoints } = require("./whatsapp.service");
+
+  const botVisit = await BotVisit.findOne({ waId, establishmentId, status: "active" }).sort({ createdAt: -1 });
+  // ما في زيارة فعالة أصلاً (مثلاً اتقفلت قبل هيك، أو انلغت) - ما في شي
+  // نسكّره، منتجاهل بصمت
+  if (!botVisit) return;
+
+  const customer = customerId
+    ? await Customer.findById(customerId)
+    : await Customer.findOne({ waId });
+  const establishment = await Establishment.findById(establishmentId);
+  const profile = customer
+    ? await CustomerProfile.findOne({ customerId: customer._id, establishmentId })
+    : null;
+
+  const signupPoints = botVisit.signupPoints || 0;
+  const mealPhotoPoints = botVisit.mealPhotoPoints || 0;
+  const ratingPoints = botVisit.ratingPoints || 0;
+  const totalThisVisit = signupPoints + mealPhotoPoints + ratingPoints;
+
+  const lines = [`${customer?.name || ""} | 😉`, "", "انتهت زيارتك بنجاح", "ملخص زيارتك اليوم", ""];
+  if (signupPoints) lines.push(`⭐ نقاط التسجيل: *${formatPoints(signupPoints)}*`);
+  if (mealPhotoPoints) lines.push(`⭐ نقاط الصورة: *${formatPoints(mealPhotoPoints)}*`);
+  if (ratingPoints) lines.push(`⭐ نقاط التقيم: *${formatPoints(ratingPoints)}*`);
+  lines.push("");
+  lines.push(`🎯 إجمالي النقاط المكتسبة:`);
+  lines.push(`لهذه الزيارة *${formatPoints(totalThisVisit)} نقطة*`);
+  lines.push("");
+  lines.push(`💰 رصيدك الحالي:`);
+  lines.push(`*${formatPoints(profile?.pointsBalance ?? totalThisVisit)} نقطة*`);
+  lines.push("");
+  lines.push(
+    `نتطلع لرؤيتك قريباً في ${establishment?.name || "مجتمعنا"} في الزيارة الثانية كل زيارة جديدة تقربكـــ من *مزايا أكثر ومكافآت أكبر*`
+  );
+  lines.push("");
+  lines.push(`*مجتمع ${establishment?.name || ""}* ™️`);
+
+  if (sendMessageFn) {
+    await sendMessageFn(waId, lines.join("\n"), establishmentId);
+  }
+
+  botVisit.status = "completed";
+  botVisit.endedAt = new Date();
+  await botVisit.save();
+
+  await WhatsAppSession.findOneAndUpdate(
+    { waId },
+    { waId, establishmentId: null, state: "idle", lastMessageAt: new Date() },
+    { upsert: true }
+  );
+}
+
 // بتتنادى كل مرة نسأل فيها العميل سؤال وننتظر رده (أي حالة awaiting_*) -
 // بتجدول تذكير لطيف لو ضل واقف بدون رد لمدة STALL_REMINDER_DELAY_MS.
 // "state" هون هو حالة الجلسة (awaiting_name، awaيting_photo...) عشان نعرف
@@ -177,8 +295,8 @@ async function scheduleStallReminder({ customerId, establishmentId, waId, state,
     stallMessage: message,
     stallRepeatCount: repeatCount,
     // مستخدمة بس لما stallState يكون "awaiting_meal_name" - عشان لو العميل
-    // ما رد بعد كل التذكيرات، نقدر نكمل بتخمين الذكاء الاصطناعي (شوف
-    // processMealNameAiFallback تحت) بدل ما نصفّر الجلسة بالكامل
+    // ما رد بعد كل التذكيرات، منوقف عندها ونستنى جوابه بدل ما ننتقل لطلب
+    // التقييم بدونه (شوف processDueFollowUps تحت)
     mealPhotoId,
     scheduledAt: new Date(Date.now() + withJitter(delayMs)),
   });
@@ -232,60 +350,16 @@ const STATE_BY_TYPE = {
   visit_end_check: "awaiting_visit_end",
 };
 
-// معالجة خاصة لنوع "meal_name_ai_fallback" - مش رسالة نصية ثابتة زي الباقي،
-// لازم يحلل الصورة فعلياً بالذكاء الاصطناعي، يحفظ النتيجة، وبعدين يكمل
-// الرحلة (طلب التقييم) وكأنه العميل جاوب
-async function processMealNameAiFallback({ mealPhotoId, customerId, establishmentId, waId }) {
-  const { MealPhoto, WhatsAppSession } = require("../models");
-  const aiService = require("./ai.service");
-  const fs = require("fs");
-  const path = require("path");
-
-  const mealPhoto = mealPhotoId ? await MealPhoto.findById(mealPhotoId) : null;
-
-  // لو العميل كان جاوب أصلاً (السباق بين رده والمهلة)، منتجاهل هاد التخمين
-  if (!mealPhoto || mealPhoto.mealName) {
-    return;
-  }
-
-  try {
-    const filename = path.basename(mealPhoto.imageUrl);
-    const filePath = path.join(__dirname, "..", "..", "uploads", "meal-photos", filename);
-    const buffer = fs.readFileSync(filePath);
-    const ext = path.extname(filename).replace(".", "") || "jpeg";
-    const mimetype = `image/${ext === "jpg" ? "jpeg" : ext}`;
-
-    const guess = await aiService.guessMealFromImage(buffer.toString("base64"), mimetype);
-
-    mealPhoto.mealName = guess?.name || "غير محدد";
-    mealPhoto.mealCategory = guess?.category || "أخرى";
-    mealPhoto.mealNameSource = "ai";
-    await mealPhoto.save();
-
-    // نبعت اسم الأكلة كرسالة منفصلة مباشرة بعد تحليل الذكاء الاصطناعي
-    if (mealPhoto.mealName && mealPhoto.mealName !== "غير محدد" && sendMessageFn) {
-      try {
-        await sendMessageFn(waId, mealPhoto.mealName, establishmentId);
-      } catch (nameErr) {
-        console.error("followUp.service: فشل إرسال اسم الأكلة:", nameErr.message);
-      }
-    }
-  } catch (err) {
-    console.error("followUp.service: فشل تخمين اسم الأكلة بالذكاء الاصطناعي:", err.message);
-    mealPhoto.mealName = mealPhoto.mealName || "غير محدد";
-    mealPhoto.mealNameSource = mealPhoto.mealNameSource || "ai";
-    await mealPhoto.save();
-  }
-
-  // منكمل الرحلة تلقائياً (زي لو العميل جاوب) - نجدول طلب التقييم
-  await scheduleRatingRequest({ customerId, establishmentId, waId });
-
-  await WhatsAppSession.findOneAndUpdate(
-    { waId },
-    { waId, establishmentId, state: "idle", lastMessageAt: new Date() },
-    { upsert: true }
-  );
-}
+// 🩹 [إصلاح - وقف عند آخر تذكير، بدون تخمين AI] بناءً على طلبين صريحين
+// متتاليين:
+// 1) اسم الأكلة يجي حصراً من رد العميل الفعلي (handleMealNameResponse
+//    فوق) - ما في تخمين بالذكاء الاصطناعي من الصورة كبديل إطلاقاً.
+// 2) لو ما رد رغم كل التذكيرات المتفق عليها (MAX_STALL_REPEATS)، ما بدنا
+//    ننتقل لأي خطوة تانية (زي طلب التقييم) من غير جواب فعلي منه - الجلسة
+//    بتضل واقفة عند "awaiting_meal_name" (شوف processDueFollowUps تحت)
+//    لحد ما يرد بأي وقت، وقتها بس الرحلة بتكمل طبيعي.
+// دالة aiService.guessMealFromImage نفسها تركناها موجودة بـai.service.js
+// (لو احتجناها بالمستقبل)، بس ما عاد في أي استدعاء إلها بالمشروع كامل.
 
 async function processDueFollowUps() {
   const { VisitFollowUp, WhatsAppSession, Customer, Establishment } = require("../models");
@@ -302,8 +376,24 @@ async function processDueFollowUps() {
   for (const followUp of due) {
     try {
       if (followUp.type === "meal_name_ai_fallback") {
-        await processMealNameAiFallback({
-          mealPhotoId: followUp.mealPhotoId,
+        // 🩹 [إصلاح - وقف عند آخر تذكير] هاد النوع ما عاد يُجدول من جديد
+        // إطلاقاً (شوف الشرح تحت بـstall_reminder) - مُبقى هون بس دفاعياً
+        // لأي متابعة قديمة كانت أصلاً معلّقة بقاعدة البيانات من قبل. بنفس
+        // مبدأ عدم الانتقال لأي خطوة بدون جواب فعلي من العميل، منلغيها هون
+        // بس بدون ما نكمل الرحلة تلقائياً (لا AI ولا تخمين ولا طلب تقييم) -
+        // لو العميل يرد لاحقاً باسم الأكلة، الرحلة رح تكمل عادي من
+        // handleMealNameResponse نفسه.
+        await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "cancelled" } });
+        continue;
+      }
+
+      if (followUp.type === "visit_auto_close") {
+        // 🩹 [جديد] وصل موعد "الإغلاق التلقائي" (قبل نهاية نافذة الـ12 ساعة
+        // بشوي) - finalizeVisit نفسها بتتأكد إنه لسا في زيارة فعالة (لو
+        // كان أصلاً أكد "نعم" قبل هيك، cancelPendingVisitAutoClose بيكون
+        // ألغى هاي المتابعة أصلاً فما توصل لهون، بس finalizeVisit كمان
+        // بتتحقق دفاعياً بحال صار سباق توقيت)
+        await finalizeVisit({
           customerId: followUp.customerId,
           establishmentId: followUp.establishmentId,
           waId: followUp.waId,
@@ -321,16 +411,16 @@ async function processDueFollowUps() {
         if (session && session.state === followUp.stallState && followUp.stallMessage) {
           const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
           if (nextRepeatCount >= MAX_STALL_REPEATS) {
-            if (followUp.stallState === "awaiting_meal_name" && followUp.mealPhotoId) {
-              // ما رد باسم الأكلة رغم كل التذكيرات - منكمل الرحلة تلقائياً
-              // بتخمين الذكاء الاصطناعي (زي لو جاوب) بدل ما نصفّر الجلسة
-              // بالكامل، عشان ما نقطع رحلته (التقييم لسا جاي بعدها)
-              await processMealNameAiFallback({
-                mealPhotoId: followUp.mealPhotoId,
-                customerId: followUp.customerId,
-                establishmentId: followUp.establishmentId,
-                waId: followUp.waId,
-              });
+            if (followUp.stallState === "awaiting_meal_name") {
+              // 🩹 [إصلاح - وقف عند آخر تذكير] وصلنا أقصى عدد تذكيرات
+              // متفق عليه وما رد باسم الأكلة - بطلب صريح: ما بدنا ننتقل لأي
+              // خطوة (طلب تقييم أو غيره) إلا لما ياخد جواب فعلي منه. فمنوقف
+              // هون بس (ما في تذكير جديد بينجدول)، وبنسيب الجلسة زي ما هي
+              // (awaiting_meal_name) - يعني لو رد بأي وقت بعدين (بعد ساعة،
+              // بعد يوم...) هيك، handleMealNameResponse رح يستقبله عادي
+              // ويسجّل اسم الأكلة ويكمل الرحلة (طلب التقييم) طبيعي، بدون ما
+              // نكون قطعنا/صفّرنا الجلسة. ما منلمس session.state إطلاقاً هون.
+              console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لاسم الأكلة وما رد، واقفين بانتظار جوابه (ما رح نكمل الرحلة لحاله)`);
             } else {
               // 🩹 وصلنا أقصى عدد تذكيرات وما رد - منستسلم من التذكير (زي
               // قبل)، بس كمان لازم نصفّر حالة الجلسة لـ idle. لو ما صفّرناها،
@@ -473,6 +563,10 @@ module.exports = {
   scheduleVisitEndCheck,
   scheduleStallReminder,
   cancelPendingStallReminder,
+  getVisitWindowMs,
+  scheduleVisitAutoClose,
+  cancelPendingVisitAutoClose,
+  finalizeVisit,
   startFollowUpScheduler,
   stopFollowUpScheduler,
   processDueFollowUps,

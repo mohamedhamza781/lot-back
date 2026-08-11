@@ -77,9 +77,16 @@ function buildAdapter(waId, establishmentId) {
   // "sock" (sendMessage + sendPresenceUpdate) - بس هون بيبعت عبر socket.io
   // بدل Baileys
   return {
-    sendMessage: async (jid, { text }) => {
+    // 🩹 [إصلاح] { skipHistory } - شوف تعليق reply() بـwhatsapp.service.js.
+    // لما تكون true، منتخطى الحفظ بقاعدة البيانات بالكامل ومنكتفي بالبث
+    // اللايف عبر الـsocket (لو العميل متصل حالياً) - مخصصة لرسائل هاندشيك
+    // التسجيل الآلية (الترحيب/الشكر/طلب الرقم) يلي أصلاً مش المفروض تظهر
+    // بالمحادثة إطلاقاً، لا هلق ولا بعد ريفرش.
+    sendMessage: async (jid, { text, skipHistory }) => {
       const entry = activeChats.get(waId);
-      await saveMessage({ waId, establishmentId: establishmentId || entry?.establishmentId, from: "bot", text });
+      if (!skipHistory) {
+        await saveMessage({ waId, establishmentId: establishmentId || entry?.establishmentId, from: "bot", text });
+      }
       if (!entry) return; // العميل مسكّر التاب حالياً - ما في حد يوصله (Push لاحقاً بيحل هاي)
       entry.socket.emit("bot_message", { text, at: new Date().toISOString() });
     },
@@ -401,4 +408,20 @@ async function submitMealPhoto({ chatId, establishmentId, imageUrl, tableNumber 
   await whatsappService.handleIncomingMessage(fakeMsg);
 }
 
-module.exports = { initWebChat, submitMealPhoto, isValidWebChatId, sendAdminMessage };
+// 🩹 [إصلاح] بتخزّن رسالة بوت بتاريخ المحادثة بس، بدون أي محاولة إرسال
+// (لا socket ولا Push) - مصمّمة عشان تنستخدم من whatsapp.service.js
+// (دالة sendMessage العامة، شوف الشرح جنبها) لضمان إنه أي رسالة بوت
+// تلقائية (رد الذكاء الاصطناعي على اسم الأكلة، تذكيرات، طلب التقييم...)
+// تنحفظ بالتاريخ *دايماً*، بغض النظر عن كون العميل متصل حالياً (لايف) أو
+// لأ (Push فقط). قبل هالإصلاح كانت هاي الرسائل تنحفظ فقط لو العميل متصل
+// وقت الإرسال (شوف buildAdapter.sendMessage فوق) - فلو التاب كان مسكّر
+// (شائع جداً لأنه غالباً هاي الرسائل بتنبعت بعد تأخير: تذكير بعد دقايق،
+// أو تخمين AI بعد ما العميل ما رد على اسم الأكلة)، كانت الرسالة توصل
+// كإشعار Push بس تضيع نهائياً من تاريخ المحادثة - فلما العميل يرجع يفتح
+// الشات (نفس الجهاز أو جهاز تاني بنفس الحساب)، ما كان يشوفها إطلاقاً.
+async function persistBotMessage({ waId, establishmentId, text }) {
+  if (!text || !text.trim()) return;
+  await saveMessage({ waId, establishmentId: establishmentId || null, from: "bot", text: text.trim() });
+}
+
+module.exports = { initWebChat, submitMealPhoto, isValidWebChatId, sendAdminMessage, persistBotMessage };

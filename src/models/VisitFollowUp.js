@@ -30,7 +30,17 @@ const visitFollowUpSchema = new mongoose.Schema(
 
     type: {
       type: String,
-      enum: ["meal_photo_request", "meal_name_ai_fallback", "rating_request", "visit_end_check", "stall_reminder"],
+      enum: [
+        "meal_photo_request",
+        "meal_name_ai_fallback",
+        "rating_request",
+        "visit_end_check",
+        "stall_reminder",
+        // 🩹 [جديد] "visit_auto_close" - إغلاق تلقائي للزيارة (نفس رسالة
+        // ملخص النقاط) قبل ما تنتهي نافذة الـ12 ساعة بشوي، لو العميل ما
+        // أكد صراحة إنه خلص زيارته (شوف followUp.service.js/scheduleVisitAutoClose)
+        "visit_auto_close",
+      ],
       required: true,
     },
 

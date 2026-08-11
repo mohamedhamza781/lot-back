@@ -234,7 +234,20 @@ function enqueueSend(sock, jid, text) {
 // الأصلية). msg._sock متحقن وقت الاستلام (شوف attachSocketHandlers تحت) -
 // هيك كل رسالة عارفة توصل لنفس الاتصال يلي وصلت منه، حتى لو في أكتر من
 // اتصال شغال بنفس الوقت (وضع "لكل منشأة رقمها").
-async function reply(msg, text) {
+// 🩹 [إصلاح] بارامتر تالت اختياري { skipHistory } - لما تكون true، الرسالة
+// بتترسل لايف عبر الـsocket بس *ما بتنحفظ* بجدول WebChatMessage (تاريخ
+// المحادثة). مخصصة حصراً لثلاث رسائل "هاندشيك التسجيل" الآلية يلي بترسلها
+// شاشة "جاري إنشاء حسابك..." وراء الكواليس (الترحيب+طلب الاسم، الشكر+تعريف
+// المجتمع، طلب رقم الواتساب - شوف الاستخدامات تحت). الفرونت (WebChat.jsx)
+// أصلاً بيخفيهم من العرض المباشر وقت وصولهم (isRegistrationHandshake)،
+// بس كانوا لسا يتخزنوا بالتاريخ، فكانوا يطلعوا فجأة لو العميل عمل ريفرش
+// أو رجع فتح نفس المحادثة لاحقاً - رغم إنه ما شافهم إطلاقاً أول مرة. هلق
+// بما إنهم ما بينحفظوا، ما رح يطلعوا أبداً - لا لايف ولا من التاريخ.
+// ⚠️ ما بتأثر على واتساب الحقيقي (msg._isWebChat=false دايماً هناك) ولا
+// على أي رسالة تانية بشات الويب (بما فيها رسائل الزيارة المتكررة وقت
+// مسح QR جوا المحادثة، رغم إنها كمان بتنبعت بعلامة _silent - هاي فقط
+// بتتفعّل صراحةً بالاستدعاءات الثلاث المحددة تحت، مش تلقائياً من _silent).
+async function reply(msg, text, { skipHistory = false } = {}) {
   const jid = resolveJid(msg);
   try {
     // ملاحظة: شلنا { quoted: msg } قصداً. لما نقتبس (quote) الرسالة
@@ -254,13 +267,13 @@ async function reply(msg, text) {
       // مش ظاهرة بأي محادثة، فمحاكاة الكتابة هون بس بتطوّل وقت الانتظار
       // بدون أي فايدة - منتخطاها ومنبعت فوراً.
       if (msg._silent) {
-        await msg._sock.sendMessage(jid, { text });
+        await msg._sock.sendMessage(jid, { text, skipHistory });
       } else {
         await msg._sock.sendPresenceUpdate("composing", jid).catch(() => {});
         const typingMs = Math.min(2000, 300 + text.length * 12);
         await new Promise((r) => setTimeout(r, typingMs));
         await msg._sock.sendPresenceUpdate("paused", jid).catch(() => {});
-        await msg._sock.sendMessage(jid, { text });
+        await msg._sock.sendMessage(jid, { text, skipHistory });
       }
     } else {
       await enqueueSend(msg._sock, jid, text);
@@ -482,6 +495,8 @@ async function handleIncomingMessage(msg) {
 
     // رسالة شكر انتقالية بعد ما ياخد الاسم، قبل ما ننتقل للخطوة الجاية
     // (تأكيد الرقم لو احتاج، أو إتمام التسجيل مباشرة)
+    // 🩹 [إصلاح] skipHistory:true - جزء من هاندشيك التسجيل الآلي (شوف تعليق
+    // reply() فوق) - ما بدنا نحفظها بالمحادثة، الطلب صراحة إنها تنشال.
     await reply(
       msg,
       `شكراً | ${body}\n` +
@@ -489,7 +504,8 @@ async function handleIncomingMessage(msg) {
         `نتمناها لكــــــ داخل صالات المطعم 🌿\n\n\n` +
         `للحصول على نقاطـــ الــزيارة \n` +
         `الأولى تابع خطوات الإنضمام\n` +
-        `*لمجتمع ${establishment.name}* ™️`
+        `*لمجتمع ${establishment.name}* ™️`,
+      { skipHistory: true }
     );
 
     if (!phoneResolved) {
@@ -503,7 +519,9 @@ async function handleIncomingMessage(msg) {
         `يرجي تزويدي برقمــــــ الواتســـــ\n` +
         `الخاص فيكم مع المقدمـة الدولية\n\n` +
         `شكراً لكم 🌹🫡`;
-      await reply(msg, phoneConfirmMessageText);
+      // 🩹 [إصلاح] skipHistory:true - نفس تفسير رسالة الشكر فوق (جزء من
+      // هاندشيك التسجيل الآلي، مطلوب صراحة إنه ما يظهر بالمحادثة إطلاقاً)
+      await reply(msg, phoneConfirmMessageText, { skipHistory: true });
       await followUpService.scheduleStallReminder({
         customerId: null,
         establishmentId: establishment._id,
@@ -633,7 +651,11 @@ async function handleIncomingMessage(msg) {
       `كــــل زيارة للمطعم تعني نقاط أكثر \n\n` +
       `لتكون جزء من هذا المجتمع \n` +
       `يُرجى تزويدي بالإسم الكريم 〽️`;
-    await reply(msg, welcomeMessageText);
+    // 🩹 [إصلاح] skipHistory:true - نفس تفسير رسائل الهاندشيك فوق. ما
+    // بيأثر على واتساب الحقيقي (skipHistory بيتجاهل بالكامل بمسار
+    // enqueueSend، مالوش علاقة بحفظ رسائل واتساب أصلاً) - بيأثر بس على
+    // شات الويب لما تكون الرسالة "صامتة" (msg._silent، شوف reply() فوق).
+    await reply(msg, welcomeMessageText, { skipHistory: true });
     await followUpService.scheduleStallReminder({
       customerId: null,
       establishmentId: establishment._id,
@@ -679,18 +701,10 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
   // جديدة تُحسب لوحدها) - وبعد ما تنتهي النافذة، أي تواصل جديد يُحسب
   // كزيارة مستقلة. ١٢ ساعة افتراضياً (قابلة للتعديل عن طريق متغير
   // البيئة VISIT_WINDOW_HOURS لو احتجتوا قيمة مختلفة لاحقاً).
-  // ⚠️ NEW_VISIT_COOLDOWN_MINUTES (بالدقايق) - متغير بيئة للتجربة بس
-  // (موجود حالياً بالـ.env بقيمة 3 دقايق عشان نقدر نجرب "زيارة جديدة"
-  // بسرعة بدل ما نستنى 12 ساعة). لو موجود بالـ.env بياخذ أولوية على
-  // VISIT_WINDOW_HOURS. **لازم يتشال (يُحذف) من الـ.env قبل نزول
-  // التجربة الفعلية للعميل**، وإلا أي عميل رح يقدر ياخذ زيارة جديدة
-  // (ونقاطها) كل 3 دقايق بس بمسح QR جوا الشات، مش كل 12 ساعة.
-  const VISIT_WINDOW_HOURS_DEFAULT = 12;
-  const VISIT_WINDOW_MS = process.env.NEW_VISIT_COOLDOWN_MINUTES
-    ? Number(process.env.NEW_VISIT_COOLDOWN_MINUTES) * 60 * 1000
-    : process.env.VISIT_WINDOW_HOURS
-    ? Number(process.env.VISIT_WINDOW_HOURS) * 60 * 60 * 1000
-    : VISIT_WINDOW_HOURS_DEFAULT * 60 * 60 * 1000;
+  // 🩹 [إصلاح] القيمة نفسها هلق محسوبة بمكان واحد بس (followUp.service.js/
+  // getVisitWindowMs) - عشان تضل متطابقة تماماً مع توقيت "الإغلاق التلقائي"
+  // للزيارة (scheduleVisitAutoClose تحت) بدون ما تتكرر وتنحرف بملفين.
+  const VISIT_WINDOW_MS = followUpService.getVisitWindowMs();
   const msSinceLastVisit = profile.lastVisitAt ? Date.now() - profile.lastVisitAt.getTime() : Infinity;
 
   if (msSinceLastVisit < VISIT_WINDOW_MS) {
@@ -798,6 +812,16 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
   );
 
   await followUpService.schedulePhotoRequest({
+    customerId: customer._id,
+    establishmentId: establishment._id,
+    waId,
+  });
+
+  // 🩹 [جديد] منجدول إغلاق تلقائي لهاي الزيارة قبل نهاية نافذة الـ12 ساعة
+  // بشوي (شوف الشرح المفصّل جنب scheduleVisitAutoClose بـ followUp.service.js)
+  // - لو العميل طنّش سلسلة الرسائل (كلها أو بعضها) وما أكد صراحة إنه خلص،
+  // بيوصله ملخص نقاطه بروحنا قبل ما تنفتح نافذة زيارة جديدة
+  await followUpService.scheduleVisitAutoClose({
     customerId: customer._id,
     establishmentId: establishment._id,
     waId,
@@ -919,6 +943,14 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
   );
 
   await followUpService.schedulePhotoRequest({ customerId: customer._id, establishmentId: establishment._id, waId, baseAt: qrScannedAt });
+
+  // 🩹 [جديد] نفس تفسير التعليق المطابق فوق بـhandleReturnVisit - إغلاق
+  // تلقائي لهاي الزيارة (الأولى) قبل نهاية نافذة الـ12 ساعة بشوي
+  await followUpService.scheduleVisitAutoClose({
+    customerId: customer._id,
+    establishmentId: establishment._id,
+    waId,
+  });
 }
 
 // بيدور على العميل بـ waId أول (معرّف واتساب ثابت وموثوق) قبل الرقم
@@ -1022,9 +1054,10 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
 
   // فوراً بعد الشكر، منسأل عن اسم الأكلة (نفس هيكلية رسالة طلب الصورة) -
   // الجلسة بتصير "awaiting_meal_name" وبناخد نفس تذكير "لسا ما جاوبت" يلي
-  // بياخده أي سؤال awaiting_* تاني. لو ما رد أبداً رغم التذكيرات، الذكاء
-  // الاصطناعي بيحلل الصورة تلقائياً كبديل (شوف processMealNameAiFallback
-  // بـ followUp.service.js) بدل ما تضيع الرحلة.
+  // بياخده أي سؤال awaiting_* تاني. 🩹 [إصلاح] لو ما رد أبداً رغم
+  // التذكيرات، ما منكمل الرحلة (لا تخمين AI ولا انتقال لطلب التقييم) -
+  // منوقف بس ونستنى جوابه الفعلي، لما يوصل الرحلة بتكمل طبيعي (شوف
+  // processDueFollowUps بـ followUp.service.js).
   const mealNameRequestText = followUpService.MESSAGES.meal_name_request({ customerName: customer.name || "" });
   await reply(msg, mealNameRequestText);
 
@@ -1205,43 +1238,20 @@ async function handleVisitEndResponse({ msg, waId, phone, body, session }) {
     return;
   }
   await followUpService.cancelPendingStallReminder(waId);
+  // 🩹 [جديد] أكد صراحة إنه خلص - منلغي الإغلاق التلقائي المجدول (شوف
+  // scheduleVisitAutoClose) عشان ما يوصله نفس ملخص النقاط مرتين
+  await followUpService.cancelPendingVisitAutoClose(waId);
 
   const customer = await findCustomerByWaIdOrPhone(waId, phone);
-  const establishment = await Establishment.findById(session.establishmentId);
-  const profile = customer
-    ? await CustomerProfile.findOne({ customerId: customer._id, establishmentId: session.establishmentId })
-    : null;
-  const botVisit = await BotVisit.findOne({ waId, status: "active" }).sort({ createdAt: -1 });
 
-  const signupPoints = botVisit?.signupPoints || 0;
-  const mealPhotoPoints = botVisit?.mealPhotoPoints || 0;
-  const ratingPoints = botVisit?.ratingPoints || 0;
-  const totalThisVisit = signupPoints + mealPhotoPoints + ratingPoints;
-
-  const lines = [`${customer?.name || ""} | 😉`, "", "انتهت زيارتك بنجاح", "ملخص زيارتك اليوم", ""];
-  if (signupPoints) lines.push(`⭐ نقاط التسجيل: *${formatPoints(signupPoints)}*`);
-  if (mealPhotoPoints) lines.push(`⭐ نقاط الصورة: *${formatPoints(mealPhotoPoints)}*`);
-  if (ratingPoints) lines.push(`⭐ نقاط التقيم: *${formatPoints(ratingPoints)}*`);
-  lines.push("");
-  lines.push(`🎯 إجمالي النقاط المكتسبة:`);
-  lines.push(`لهذه الزيارة *${formatPoints(totalThisVisit)} نقطة*`);
-  lines.push("");
-  lines.push(`💰 رصيدك الحالي:`);
-  lines.push(`*${formatPoints(profile?.pointsBalance ?? totalThisVisit)} نقطة*`);
-  lines.push("");
-  lines.push(
-    `نتطلع لرؤيتك قريباً في ${establishment?.name || "مجتمعنا"} في الزيارة الثانية كل زيارة جديدة تقربكـــ من *مزايا أكثر ومكافآت أكبر*`
-  );
-  lines.push("");
-  lines.push(`*مجتمع ${establishment?.name || ""}* ™️`);
-
-  await reply(msg, lines.join("\n"));
-
-  if (botVisit) {
-    botVisit.status = "completed";
-    botVisit.endedAt = new Date();
-    await botVisit.save();
-  }
+  // 🩹 [إصلاح] نفس منطق ملخص الزيارة صار بدالة مشتركة (finalizeVisit
+  // بـ followUp.service.js) - نفس الدالة يلي بتستخدمها processDueFollowUps
+  // لحالة الإغلاق التلقائي، عشان النص يضل متطابق تماماً بالحالتين
+  await followUpService.finalizeVisit({
+    customerId: customer?._id,
+    establishmentId: session.establishmentId,
+    waId,
+  });
 
   session.state = "idle";
   session.establishmentId = null;
@@ -1284,6 +1294,19 @@ async function sendMessage(waId, text, establishmentId) {
   // عميل شات ويب (مش واتساب حقيقي) بس مش متصل حالياً (تاب مسكّر) - منبعتله
   // إشعار Push بدل ما نحاول اتصال Baileys يلي أصلاً ما بيخصه إطلاقاً
   if (waId.endsWith("@webchat")) {
+    // 🩹 [إصلاح] لازم نخزّن الرسالة بتاريخ المحادثة *دايماً*، حتى لو رح
+    // نبعتها Push بس - وإلا الرسالة بتوصل كإشعار وبس (زي "جاوب على اسم
+    // الأكلة")، بس تضيع نهائياً من المحادثة نفسها (ما بيشوفها العميل لو
+    // رجع فتح الشات، لا هلق ولا من جهاز/جلسة تانية). قبل هالإصلاح كان
+    // الحفظ صايرة بس بفرع "متصل حالياً" فوق (webAdapter.sendMessage)، مش
+    // هون - وهاد بالظبط سبب اختفاء رسائل التخمين بالذكاء الاصطناعي ورسائل
+    // طلب التقييم/التذكيرات لما توصل والتاب مسكّر (الحالة الشائعة، لأنها
+    // بتنبعت بعد تأخير أصلاً).
+    const webChatService = require("./webChat.service");
+    await webChatService.persistBotMessage({ waId, establishmentId, text }).catch((err) => {
+      console.error("whatsapp.service: تعذّر حفظ رسالة البوت بتاريخ شات الويب:", err.message);
+    });
+
     const pushService = require("./push.service");
     // العنوان قابل للتخصيص من صاحب المنشأة بالداشبورد (صفحة الفروع →
     // "عنوان إشعار الرسالة الجديدة") - بدل ما يكون نص ثابت واحد لكل
@@ -1299,13 +1322,20 @@ async function sendMessage(waId, text, establishmentId) {
       console.error("whatsapp.service: تعذّر جلب عنوان الإشعار المخصّص:", err.message);
     }
 
-    const sent = await pushService.sendPush(waId, {
+    // 🩹 [إصلاح] "الإرسال" هلق لازم يعتبر ناجح طالما الرسالة انحفظت
+    // بالتاريخ (السطر فوق) - بغض النظر عن نجاح/فشل Push (ممكن يفشل لأسباب
+    // مالها علاقة بوصول الرسالة الأساسي: اشتراك منتهي، مفاتيح VAPID غير
+    // مضبوطة...). قبل هالإصلاح، فشل/غياب اشتراك الـPush كان يرمي Exception
+    // حتى لو الرسالة أصلاً محفوظة (مافي مشكلة) - وهاد كان يسبب console error
+    // مضلّل ("مش متصل...") - وهاد كان بالذات مؤثر بحالات إرسال رسائل
+    // تلقائية متأخرة (تذكيرات، طلب تقييم...) لو انرمى قبل ما توصل لسطر
+    // sendMessageFn هناك - رغم إنه الرسالة نفسها كانت محفوظة فعلياً.
+    await pushService.sendPush(waId, {
       title,
       body: text.length > 90 ? `${text.slice(0, 90)}...` : text,
+    }).catch((err) => {
+      console.error("whatsapp.service: تعذّر إرسال إشعار Push (الرسالة محفوظة بالتاريخ رغم هيك):", err.message);
     });
-    if (!sent) {
-      throw new Error("WhatsApp bot: عميل شات الويب مش متصل حالياً وما عنده اشتراك إشعارات فعّال");
-    }
     return;
   }
 
@@ -1585,4 +1615,5 @@ module.exports = {
   handleIncomingMessage,
   registerWebChatSocket,
   unregisterWebChatSocket,
+  formatPoints,
 };
