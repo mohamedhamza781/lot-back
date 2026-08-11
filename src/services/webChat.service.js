@@ -28,12 +28,20 @@ const HISTORY_LIMIT = 200;
 // فما بنخزّنها بالتاريخ عشان ما تظهر كفقاعة فاضية بالمحادثة بعد الريفرش
 const SILENT_TRIGGER_TEXT = "•";
 
-async function saveMessage({ waId, establishmentId, from, text, clientMsgId, imageUrl }) {
+async function saveMessage({ waId, establishmentId, from, text, clientMsgId, imageUrl, hidden }) {
   // [Change 5] نسمح بحفظ رسائل الصور (imageUrl موجود حتى لو text فاضي)
   if ((!text || text === SILENT_TRIGGER_TEXT) && !imageUrl) return;
   if (text === SILENT_TRIGGER_TEXT) return;
   try {
-    await WebChatMessage.create({ waId, establishmentId: establishmentId || null, from, text: text || "", clientMsgId: clientMsgId || null, imageUrl: imageUrl || null });
+    await WebChatMessage.create({
+      waId,
+      establishmentId: establishmentId || null,
+      from,
+      text: text || "",
+      clientMsgId: clientMsgId || null,
+      imageUrl: imageUrl || null,
+      hidden: Boolean(hidden),
+    });
   } catch (err) {
     // E11000 = clientMsgId مكرر (نفس الرسالة انبعتت مرتين، نادر بس ممكن
     // بحالة سباق - شوف الشرح جنب دالة client_message تحت) - مش خطأ حقيقي،
@@ -220,7 +228,10 @@ function initWebChat(server) {
 
         // تاريخ المحادثة السابق (لو عميل راجع بنفس الـwaId) - عشان الواجهة
         // تعرض نفس الرسائل القديمة فوراً بدل ما تبلش فاضية بعد كل ريفرش
-        const history = await WebChatMessage.find({ waId })
+        // 🩹 [إصلاح] hidden: { $ne: true } - بنستبعد رسائل هاندشيك التسجيل
+        // الآلية (اسم العميل مكرر + رقمه) يلي بتنحفظ بس لأسباب تقنية (فحص
+        // التكرار)، مش المفروض تظهر كفقاعات بالمحادثة إطلاقاً
+        const history = await WebChatMessage.find({ waId, hidden: { $ne: true } })
           .sort({ at: 1 })
           .limit(HISTORY_LIMIT)
           .lean();
@@ -259,7 +270,7 @@ function initWebChat(server) {
       }
     });
 
-    socket.on("client_message", async ({ text, silent, geo, viaQr, clientMsgId } = {}, ack) => {
+    socket.on("client_message", async ({ text, silent, hideBubble, geo, viaQr, clientMsgId } = {}, ack) => {
       const waId = socket.data.waId;
       if (!waId || !text || !text.trim()) {
         if (typeof ack === "function") ack({ ok: false });
@@ -344,7 +355,16 @@ function initWebChat(server) {
         _qrScannedMsAgo: socket.data.qrScannedMsAgo,
       };
 
-      await saveMessage({ waId, establishmentId: socket.data.establishmentId, from: "me", text: text.trim(), clientMsgId });
+      // 🩹 [إصلاح] hidden: Boolean(hideBubble) - بعد ما كان مربوط بعلامة
+      // silent (يلي كل رسائل التسجيل الآلية بتحملها) صار مربوط بعلامة
+      // منفصلة hideBubble، لأنه بطلب صريح: الاسم (الجواب الحقيقي، مش رسالة
+      // "التفعيل" الأولى المكررة) ورقم الواتساب لازم يظهروا كفقاعات
+      // عادية بالمحادثة (مرة وحدة بس لكل وحدة، مش الاسم مكرر مرتين) -
+      // الفرونت (WebChat.jsx) بيبعت hideBubble:true بس مع رسالة "التفعيل"
+      // الأولى (نفس نص الاسم، بس بس تريغر تقني ما إله داعي يظهر كفقاعة
+      // مكررة)، وhideBubble:false (الافتراضي) مع الإرسال الحقيقي للاسم
+      // وللرقم - فبتظهر مرة وحدة بس لكل وحدة، ومرتبة صح بالمحادثة.
+      await saveMessage({ waId, establishmentId: socket.data.establishmentId, from: "me", text: text.trim(), clientMsgId, hidden: Boolean(hideBubble) });
 
       // منأكد نجاح "التسليم" للعميل فوراً بعد ما تنحفظ الرسالة - قبل حتى
       // ما نعالج رد البوت. "وصلت الرسالة" لازم يعتمد بس على نجاح الحفظ،
