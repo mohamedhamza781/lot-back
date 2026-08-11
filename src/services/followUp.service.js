@@ -411,29 +411,24 @@ async function processDueFollowUps() {
         if (session && session.state === followUp.stallState && followUp.stallMessage) {
           const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
           if (nextRepeatCount >= MAX_STALL_REPEATS) {
-            if (followUp.stallState === "awaiting_meal_name") {
-              // 🩹 [إصلاح - وقف عند آخر تذكير] وصلنا أقصى عدد تذكيرات
-              // متفق عليه وما رد باسم الأكلة - بطلب صريح: ما بدنا ننتقل لأي
-              // خطوة (طلب تقييم أو غيره) إلا لما ياخد جواب فعلي منه. فمنوقف
-              // هون بس (ما في تذكير جديد بينجدول)، وبنسيب الجلسة زي ما هي
-              // (awaiting_meal_name) - يعني لو رد بأي وقت بعدين (بعد ساعة،
-              // بعد يوم...) هيك، handleMealNameResponse رح يستقبله عادي
-              // ويسجّل اسم الأكلة ويكمل الرحلة (طلب التقييم) طبيعي، بدون ما
-              // نكون قطعنا/صفّرنا الجلسة. ما منلمس session.state إطلاقاً هون.
-              console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لاسم الأكلة وما رد، واقفين بانتظار جوابه (ما رح نكمل الرحلة لحاله)`);
-            } else {
-              // 🩹 وصلنا أقصى عدد تذكيرات وما رد - منستسلم من التذكير (زي
-              // قبل)، بس كمان لازم نصفّر حالة الجلسة لـ idle. لو ما صفّرناها،
-              // أي رسالة جديدة توصل من هاد الرقم بعد هيك (حتى لو مسح QR من
-              // الأول بعد أيام) بتضل تتفسر غلط على أساس هاي الحالة القديمة
-              // (مثلاً يترد عليه "ابعت رقمك" بدل ما ترحب فيه من جديد ويسأله
-              // اسمه) - وهاد بالظبط السبب يلي كان عم يعلّق الجلسات للأبد.
-              session.state = "idle";
-              session.establishmentId = null;
-              session.pendingName = null;
-              session.pendingReferralCode = null;
-              await session.save();
-            }
+            // 🩹 [إصلاح] وصلنا أقصى عدد تذكيرات وما رد - منوقف بس (بدون
+            // تذكير جديد) ومنسيب الجلسة زي ما هي، بدل ما نصفّرها لـidle
+            // فوراً. هيك بالنسبة لكل حالات awaiting_* (مش بس الثلاث
+            // القدامى: awaiting_meal_name/awaiting_photo/awaiting_visit_end) -
+            // لو العميل رجع ورد بعد فترة (حتى لو بعد ساعات، طالما لسا
+            // ضمن نافذة الزيارة 12 ساعة أو قبل ما تنطبق حماية الجلسة
+            // العالقة SESSION_STALE_MS الـ24 ساعة بـwhatsapp.service.js)،
+            // البوت لازم يتفاعل معها طبيعي ويكمّل من نفس الخطوة، مش
+            // يتجاهلها أو يفسّرها غلط.
+            // ⚠️ قبل هيك كنا بنصفّر awaiting_name/awaiting_phone_confirm/
+            // awaiting_rating لـidle هون فوراً (بعد ~15-20 دقيقة بس حسب
+            // مدة التذكير)، وهاد كان يكسر بالضبط هالسيناريو: عميل تأخر
+            // بالرد بس رجع وردّ قبل ما تخلص الـ12 ساعة - كانت جلسته
+            // تنصفّر تلقائياً قبل ما يوصل رده أصلاً. الحماية من الجلسات
+            // العالقة للأبد موجودة أصلاً بشكل عام بـSESSION_STALE_MS
+            // (24 ساعة من lastMessageAt) بـwhatsapp.service.js، فما في
+            // داعي لتصفير إضافي هون.
+            console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لـ${followUp.stallState} وما رد، واقفين بانتظار جوابه`);
           } else {
             await sendMessageFn(followUp.waId, followUp.stallMessage, followUp.establishmentId);
             await scheduleStallReminder({
