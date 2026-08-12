@@ -1149,7 +1149,14 @@ async function handleMealNameResponse({ msg, waId, phone, body, session }) {
 }
 
 // معالجة رد العميل وهو بحالة "awaiting_rating"
-async function handleRatingResponse({ msg, waId, phone, body, session }) {
+// 🩹 [جديد] ما عاد بتعالج الرد فوراً على أول رسالة - العميل كتير بيرد
+// بأكتر من رسالة متتالية (رسالة قصيرة الأول وبعدها تفاصيل/شكوى حقيقية).
+// بدل ما نقفل السؤال ونرسل الشكر فوراً (وبالتالي نضيّع أي رسالة تانية
+// توصل بعدها لأنه الجلسة أصلاً بتكون خرجت من awaiting_rating)، منجمع كل
+// رسالة توصل بحالة awaiting_rating عبر followUpService.scheduleRatingFinalize
+// (ديباونس RATING_DEBOUNCE_MS) - الجلسة بتضل awaiting_rating طول ما
+// العميل عم يرسل، والمعالجة الفعلية (finalizeRating) بتصير بس لما يهدأ.
+async function handleRatingResponse({ waId, phone, body, session }) {
   if (!body) return; // رسالة بدون نص فعلي - نتجاهلها بصمت (مش رد حقيقي من العميل)
   await followUpService.cancelPendingStallReminder(waId);
 
@@ -1160,11 +1167,33 @@ async function handleRatingResponse({ msg, waId, phone, body, session }) {
     return;
   }
 
-  const establishment = await Establishment.findById(session.establishmentId);
-  const profile = await CustomerProfile.findOne({ customerId: customer._id, establishmentId: session.establishmentId });
+  // منحدّث lastMessageAt عشان الجلسة تضل "حيّة" (مش عالقة) طول ما العميل
+  // عم يرسل رسايله المتتالية
+  session.lastMessageAt = new Date();
+  await session.save();
+
+  await followUpService.scheduleRatingFinalize({
+    customerId: customer._id,
+    establishmentId: session.establishmentId,
+    waId,
+    text: body,
+  });
+}
+
+// 🩹 [جديد] المعالجة الفعلية لرد العميل على سؤال التقييم/الملاحظات - بتصير
+// بس بعد ما تهدأ فترة الديباونس (شوف handleRatingResponse فوق وscheduleRatingFinalize
+// بـfollowUp.service.js). "text" هون هو كل رسايل العميل المتتالية مجمّعة
+// سوا (مفصولة بسطر جديد). مستخدمة استباقياً (مش رد على رسالة وارد معينة)
+// فمنستخدم sendMessage العامة بدل reply(msg, ...).
+async function finalizeRating({ customerId, establishmentId, waId, text }) {
+  const customer = customerId ? await Customer.findById(customerId) : await Customer.findOne({ waId });
+  if (!customer) return;
+
+  const establishment = await Establishment.findById(establishmentId);
+  const profile = await CustomerProfile.findOne({ customerId: customer._id, establishmentId });
   const botVisit = await BotVisit.findOne({ waId, status: "active" }).sort({ createdAt: -1 });
 
-  const ratingMatch = body.match(/\b[1-5]\b/);
+  const ratingMatch = text.match(/\b[1-5]\b/);
   const ratingValue = ratingMatch ? parseInt(ratingMatch[0], 10) : null;
   // شكوى = تقييم سلبي (١-٢ من ٥) - نفس تعريف "شكوى" المستخدم بـ classification.service.js
   // (findLikelyComplaintReason). بهاي الحالة منمنح engagementPoints.complaint بدل
@@ -1176,8 +1205,8 @@ async function handleRatingResponse({ msg, waId, phone, body, session }) {
 
   await Feedback.create({
     customerId: customer._id,
-    establishmentId: session.establishmentId,
-    message: body,
+    establishmentId,
+    message: text,
     ratingValue,
   });
 
@@ -1192,8 +1221,8 @@ async function handleRatingResponse({ msg, waId, phone, body, session }) {
   }
 
   const visitOrdinalPhrase = profile?.visitsCount > 1 ? `الـ *${profile.visitsCount}*` : "الأولى";
-  await reply(
-    msg,
+  await sendMessage(
+    waId,
     isComplaint
       ? `يعطيك العافية على صراحتك 🙏 آسفين إنه تجربتك ما كانت بالمستوى المطلوب، ملاحظتك وصلتنا وراح نشتغل عليها.\n` +
           `تعويضاً عن هيك، مبارك حصلت على ${formatPoints(ratingPoints)} نقاط 🥳\n` +
@@ -1205,14 +1234,17 @@ async function handleRatingResponse({ msg, waId, phone, body, session }) {
           `مقابل استمرار تفاعلك داخل \n` +
           `المجتمع\n\n` +
           `رصيد نقاطك الحالي: *${formatPoints(profile?.pointsBalance ?? ratingPoints)}* نقطة\n` +
-          `*مجتمع ${establishment?.name || ""}* ™️`
+          `*مجتمع ${establishment?.name || ""}* ™️`,
+    establishmentId
   );
 
-  session.state = "idle";
-  session.lastMessageAt = new Date();
-  await session.save();
+  await WhatsAppSession.findOneAndUpdate(
+    { waId },
+    { waId, establishmentId, state: "idle", lastMessageAt: new Date() },
+    { upsert: true }
+  );
 
-  await followUpService.scheduleVisitEndCheck({ customerId: customer._id, establishmentId: session.establishmentId, waId });
+  await followUpService.scheduleVisitEndCheck({ customerId: customer._id, establishmentId, waId });
 }
 
 function isAffirmative(body) {
@@ -1616,4 +1648,5 @@ module.exports = {
   registerWebChatSocket,
   unregisterWebChatSocket,
   formatPoints,
+  finalizeRating,
 };

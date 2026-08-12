@@ -40,6 +40,14 @@ const visitFollowUpSchema = new mongoose.Schema(
         // ملخص النقاط) قبل ما تنتهي نافذة الـ12 ساعة بشوي، لو العميل ما
         // أكد صراحة إنه خلص زيارته (شوف followUp.service.js/scheduleVisitAutoClose)
         "visit_auto_close",
+        // 🩹 [جديد] "rating_finalize" - معالجة مؤجلة (debounce) لرد العميل
+        // على سؤال التقييم/الملاحظات. العميل كتير بيرد بأكتر من رسالة
+        // متتالية (رسالة قصيرة الأول، وبعدها تفاصيل إضافية) - بدل ما
+        // نقفل السؤال فوراً على أول رسالة، منستنى فترة قصيرة (شوف
+        // RATING_DEBOUNCE_MS) عشان نلحق نجمع أي رسائل إضافية توصل بنفس
+        // الفترة قبل ما نعتبر الرد مكتمل ونرسل الشكر/النقاط
+        // (شوف scheduleRatingFinalize + handleRatingResponse/finalizeRating)
+        "rating_finalize",
       ],
       required: true,
     },
@@ -69,6 +77,14 @@ const visitFollowUpSchema = new mongoose.Schema(
     mealPhotoId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "MealPhoto",
+      default: null,
+    },
+
+    // مستخدم بس مع type: "rating_finalize" - كل رسائل العميل المتتالية
+    // (مفصولة بسطر جديد) يلي وصلت خلال فترة الديباونس، ومنجمعها كـ"ملاحظة
+    // واحدة" وقت التنفيذ الفعلي (شوف RATING_DEBOUNCE_MS بـ followUp.service.js)
+    ratingText: {
+      type: String,
       default: null,
     },
 

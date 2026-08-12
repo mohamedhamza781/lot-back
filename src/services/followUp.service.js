@@ -26,6 +26,14 @@ const MEAL_NAME_AI_FALLBACK_DELAY_MS = 20 * 1000; // 20 ثانية - ما عاد
 const RATING_REQUEST_DELAY_MS = 15 * 60 * 1000; // 15 دقيقة (كانت أصلاً 20 دقيقة، قلّلناها بطلب العميل)
 const VISIT_END_CHECK_DELAY_MS = 15 * 60 * 1000; // 15 دقيقة (كانت أصلاً 20 دقيقة، قلّلناها بطلب العميل)
 
+// 🩹 [جديد] فترة "الديباونس" لرد العميل على سؤال التقييم/الملاحظات - لما
+// يرد أول رسالة، منستنى هاي المدة قبل ما نعتبر ردّه مكتمل ونرسل رسالة
+// الشكر/النقاط. لو بعت رسالة إضافية بهاي الأثناء (زي ما بيصير كتير -
+// رسالة قصيرة الأول وبعدها تفاصيل)، منجمعها مع الأولى ومنرجع نأجل
+// التنفيذ من جديد نفس المدة. 45 ثانية كافية تلحق رسايل متتالية بدون ما
+// تخلي العميل يستنى كثير رسالة "شكراً لكم".
+const RATING_DEBOUNCE_MS = 45 * 1000;
+
 // تذكير "لسا ما جاوبت" - لو العميل وقف بمنتصف أي خطوة (ما رد على آخر سؤال
 // من البوت) لمدة أطول من هاي المهلة، البوت بيعيد بعتلها نفس رسالته
 // الأصلية بالحرف (تذكير)، وبيضل يكررها لحد ما يرد - مش بيعدي
@@ -136,6 +144,31 @@ async function scheduleRatingRequest({ customerId, establishmentId, waId }) {
     type: "rating_request",
     scheduledAt: new Date(Date.now() + withJitter(RATING_REQUEST_DELAY_MS)),
   });
+}
+
+// 🩹 [جديد] بتتنادى من handleRatingResponse (whatsapp.service.js) كل مرة
+// يوصل رد من العميل وهو بحالة "awaiting_rating" - بتجمع نصه مع أي رد سابق
+// وصل بنفس فترة الديباونس (لو في)، وبتأجل التنفيذ الفعلي (finalizeRating)
+// RATING_DEBOUNCE_MS من جديد. يعني كل رسالة جديدة توصل بهاي الفترة بترجع
+// تأجل الموعد وتنضم للنص المجمّع - وبس لما يهدأ ولا توصل رسالة إضافية
+// خلال المهلة، التنفيذ الفعلي بيصير.
+async function scheduleRatingFinalize({ customerId, establishmentId, waId, text }) {
+  const { VisitFollowUp } = require("../models");
+  const existing = await VisitFollowUp.findOne({ waId, type: "rating_finalize", status: "pending" });
+  const combinedText = existing?.ratingText ? `${existing.ratingText}\n${text}` : text;
+  const scheduledAt = new Date(Date.now() + RATING_DEBOUNCE_MS);
+  if (existing) {
+    await VisitFollowUp.updateOne({ _id: existing._id }, { $set: { ratingText: combinedText, scheduledAt } });
+  } else {
+    await VisitFollowUp.create({
+      customerId,
+      establishmentId,
+      waId,
+      type: "rating_finalize",
+      ratingText: combinedText,
+      scheduledAt,
+    });
+  }
 }
 
 // بتتنادى بعد ما نستلم التقييم - بتجدول سؤال "هل انتهت زيارتك؟"
@@ -402,6 +435,26 @@ async function processDueFollowUps() {
         continue;
       }
 
+      if (followUp.type === "rating_finalize") {
+        // 🩹 [جديد] وصلت فترة الديباونس بدون رسالة إضافية من العميل - يعني
+        // ردّه صار مكتمل، هلق منعالج فعلياً (نقاط + شكوى/شكر + جدولة سؤال
+        // نهاية الزيارة). لو الجلسة تغيّرت من awaiting_rating بالأثناء
+        // (مثلاً جلسة اتصفّرت من مكان تاني)، منتجاهل بصمت - نفس منطق
+        // meal_photo_request فوق.
+        const session = await WhatsAppSession.findOne({ waId: followUp.waId });
+        if (session && session.state === "awaiting_rating") {
+          const { finalizeRating } = require("./whatsapp.service");
+          await finalizeRating({
+            customerId: followUp.customerId,
+            establishmentId: followUp.establishmentId,
+            waId: followUp.waId,
+            text: followUp.ratingText || "",
+          });
+        }
+        await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
+        continue;
+      }
+
       if (followUp.type === "stall_reminder") {
         // منبعت نفس رسالة البوت الأصلية بالحرف (تذكير) بس لو العميل لسا
         // فعلياً واقف بنفس السؤال (ما رد ولا تغيّرت حالة جلسته من وقت ما
@@ -555,6 +608,7 @@ module.exports = {
   scheduleMealNameFallback,
   cancelPendingMealNameFallback,
   scheduleRatingRequest,
+  scheduleRatingFinalize,
   scheduleVisitEndCheck,
   scheduleStallReminder,
   cancelPendingStallReminder,
