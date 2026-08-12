@@ -444,6 +444,21 @@ async function handleIncomingMessage(msg) {
     await session.save();
   }
 
+  // 🆕 [إصلاح - أولوية مطلقة لمسح QR جوا الشات] لو هاي الرسالة تحديداً هي
+  // إشارة "مسح QR جوا الشات" (msg._viaQrRescan، شوف InChatQrScanner/
+  // handleQrRescanSuccess بـWebChat.jsx) - لازم تُعامل دايماً كـ"محاولة
+  // بدء زيارة جديدة" بغض النظر شو كانت حالة الجلسة (session.state) وقتها.
+  // بدون هيك، لو الجلسة عالقة بحالة awaiting_* قديمة من محادثة/زيارة
+  // سابقة ما اكتملت (مثلاً "الإغلاق التلقائي" المجدول ما وصل وقته بعد،
+  // أو فشل لأي سبب)، إشارة مسح الـQR الجديدة كانت بتنبلع بصمت تام جوا
+  // منطق الحالة القديمة (أوضح مثال: awaiting_photo بترجع بصمت تماماً لو
+  // النص مش صورة - شوف handlePhotoResponse) - يعني العميل يمسح QR فعلياً
+  // صح وما يوصله أي رد إطلاقاً، رغم إنه فعلياً "زيارة جديدة" مستحقة.
+  if (msg._viaQrRescan) {
+    await resolveNewOrReturnVisit({ msg, waId, resolvedPhone, body });
+    return;
+  }
+
   // 0) مستنيين تأكيد رقم الواتساب يدوياً (النظام ما قدر يحله تلقائياً)
   if (session && session.state === "awaiting_phone_confirm" && session.establishmentId) {
     const confirmedPhone = looksLikePhoneNumber(body);
@@ -567,104 +582,10 @@ async function handleIncomingMessage(msg) {
     return;
   }
 
-  // 5) رسالة جديدة (أول تواصل) - نحاول نلاقي كود منشأة جوا النص، وإلا (لو
-  // هاد الاتصال مخصص أصلاً لمنشأة واحدة بوضع "لكل منشأة رقمها") منستخدم
-  // المنشأة الافتراضية تبع الاتصال مباشرة بدون ما نحتاج الكود إطلاقاً
-  const slug = extractSlugFromMessage(body);
-  // كود إحالة اختياري (QR مشاهير أو رابط دعوة صديق) - بواتساب بيجي جوا نص
-  // الرسالة نفسها ("دعوة: CODE")، بس بشات الويب بيجي مباشرة عن طريق
-  // ?ref=CODE بالرابط (شوف webChat.service.js/join و WebChat.jsx) لأنه ما
-  // في نص رسالة مُعبّأ مسبقاً زي واتساب - msg._referralCode بتنمرّر جاهزة
-  const referralCodeStr = msg._referralCode || extractReferralCodeFromMessage(body);
-  let establishment = null;
-  if (slug) {
-    establishment = await Establishment.findOne({ slug, isActive: true });
-    if (!establishment) {
-      await reply(msg, "ما لقينا هاد المطعم/المحل، تأكد إنك ماسح QR الصحيح 🙏");
-      return;
-    }
-  } else if (msg._defaultEstablishmentId) {
-    establishment = await Establishment.findById(msg._defaultEstablishmentId);
-  }
-
-  if (establishment) {
-    // منفضّل البحث عن العميل عن طريق waId (معرّف واتساب ثابت ومضمون) قبل
-    // الرقم - عشان لو رقم العميل كان اتحل غلط قبل هيك واتصحح يدوياً، لسا
-    // نقدر نتعرف عليه صح بالمرات الجاية
-    const existingCustomer = (await Customer.findOne({ waId })) || (await Customer.findOne({ phone: resolvedPhone }));
-
-    if (existingCustomer) {
-      if (existingCustomer.waId !== waId) {
-        existingCustomer.waId = waId;
-        await existingCustomer.save();
-      }
-
-      const existingProfile = await CustomerProfile.findOne({
-        customerId: existingCustomer._id,
-        establishmentId: establishment._id,
-      });
-
-      if (!existingProfile) {
-        await completeFirstVisitRegistration({ msg, customer: existingCustomer, establishment, waId, referralCode: referralCodeStr });
-        return;
-      }
-
-      await handleReturnVisit({ msg, customer: existingCustomer, profile: existingProfile, establishment, waId });
-      return;
-    }
-
-    // 🔒 رجّعنا شرط "لازم يكون جاي فعلياً من مسح QR" (isValidQrVisit) قبل
-    // ما نبلّش تسجيل عميل جديد كلياً - بطلب صريح: أول تسجيل لازم يجي من
-    // مسح QR حقيقي بكاميرا الجوال العادية (?src=qr بالرابط، أو حتى ماسح
-    // QR جوا الشات لو صار بطريقة ما بدون ذلك). الزيارات يلي بعد هيك (بعد
-    // أول تسجيل) لازم حصراً تجي من الماسح جوا الشات (InChatQrScanner
-    // بـWebChat.jsx) - شوف isValidQrVisit فوق و"requireInChatRescan" يلي
-    // بتستخدمه handleReturnVisit تحت. بينطبق بس على شات الويب (شوف
-    // isValidQrVisit فوق - بترجع true دايماً لرسائل واتساب العادية).
-    //
-    // ⚠️ ملاحظة: هاد بالضبط الشرط يلي كان اتشال قبل هيك لأنه سبّب احتكاك
-    // حقيقي على آيفون تحديداً (اختلاف سياق التخزين بين المتصفح والتطبيق
-    // المثبّت بيخلي إشارة "مسح QR" ما توصل صح أحياناً، فيضل العميل عالق
-    // ما يقدر يسجل). لو رجعت نفس المشكلة، هاد أول مكان نرجع نفحصه.
-    if (!(await isValidQrVisit(msg, establishment._id))) {
-      await reply(msg, "لتسجّل لأول مرة، لازم تمسح رمز QR الموجود بالمحل عن طريق كاميرا جوالك مباشرة 📷🙏");
-      return;
-    }
-
-    // عميل جديد كلياً - منسأله عن اسمه ومنخزن حالة المحادثة
-    // لحظة "قراءة QR" الفعلية (شوف qrScannedAt بموديل WhatsAppSession) -
-    // بشات الويب بتوصل جاهزة من الفرونت إند (msg._qrScannedMsAgo، فرق
-    // زمني من لحظة تحميل الصفحة فعلياً - شوف pageLoadAtRef بـWebChat.jsx)، وبواتساب ما في
-    // زرار "قراءة" منفصل عندنا فبنعتبر أول رسالة توصلنا هي أقرب تقريب
-    // (نفس اللحظة). resolveQrScannedAt بترفض أي قيمة غير منطقية (مستقبلية،
-    // أو قديمة جداً - أكتر من ساعة - يمكن تلاعب أو ساعة جهاز غلط) وترجع
-    // الوقت الحالي بدلها بهيك الحالات.
-    const qrScannedAt = resolveQrScannedAt(msg._qrScannedMsAgo);
-    await WhatsAppSession.findOneAndUpdate(
-      { waId },
-      { waId, establishmentId: establishment._id, state: "awaiting_name", pendingReferralCode: referralCodeStr, lastMessageAt: new Date(), qrScannedAt },
-      { upsert: true }
-    );
-    const welcomeMessageText =
-      `أهلاً بكــــــــ في مجتمع ${establishment.name} 🫶🏻 \n` +
-      `يسعدنا انضمامك إلى المجتمع 🌿\n\n` +
-      `كــــل زيارة للمطعم تعني نقاط أكثر \n\n` +
-      `لتكون جزء من هذا المجتمع \n` +
-      `يُرجى تزويدي بالإسم الكريم 〽️`;
-    // 🩹 [إصلاح] skipHistory:true - نفس تفسير رسائل الهاندشيك فوق. ما
-    // بيأثر على واتساب الحقيقي (skipHistory بيتجاهل بالكامل بمسار
-    // enqueueSend، مالوش علاقة بحفظ رسائل واتساب أصلاً) - بيأثر بس على
-    // شات الويب لما تكون الرسالة "صامتة" (msg._silent، شوف reply() فوق).
-    await reply(msg, welcomeMessageText, { skipHistory: true });
-    await followUpService.scheduleStallReminder({
-      customerId: null,
-      establishmentId: establishment._id,
-      waId,
-      state: "awaiting_name",
-      message: welcomeMessageText,
-    });
-    return;
-  }
+  // 5) رسالة جديدة (أول تواصل) - نفس المنطق يلي فوق بالضبط (استخدمناه هون
+  // وباستثناء الأولوية لمسح QR جوا الشات فوق - شوف resolveNewOrReturnVisit)
+  const handledAsNewOrReturnVisit = await resolveNewOrReturnVisit({ msg, waId, resolvedPhone, body });
+  if (handledAsNewOrReturnVisit) return;
 
   // 6) رسالة عامة مش مرتبطة بأي كود منشأة ولا اتصال مخصص - نحاول رد ذكي
   // (AI) مبني على بيانات العميل الفعلية، وإلا نرجع للرد الافتراضي الثابت
@@ -676,6 +597,114 @@ async function handleIncomingMessage(msg) {
     }
     await reply(msg, "أهلاً 👋 لتنضم لبرنامج ولاء أحد المطاعم/المحلات، امسح كود QR الخاص فيهم من عندهم مباشرة.");
   }
+}
+
+// 🩹 [جديد] استخرجناها من منطق "رسالة جديدة" (كانت جوا handleIncomingMessage
+// مباشرة) لدالة مستقلة - عشان نقدر نستدعيها بأولوية مطلقة لرسالة "مسح QR
+// جوا الشات" (شوف msg._viaQrRescan فوق) بدون ما تمر أولاً عبر فحوصات
+// session.state (awaiting_*) يلي ممكن تبلعها بصمت لو الجلسة عالقة بحالة
+// قديمة. بترجع true لو تعاملت مع الرسالة (والاستدعاء الأصلي لازم يعمل
+// return فوراً)، أو false لو ما في establishment مرتبط (يكمل الاستدعاء
+// الأصلي لمنطق "رسالة عامة" - القسم 6).
+async function resolveNewOrReturnVisit({ msg, waId, resolvedPhone, body }) {
+  // نحاول نلاقي كود منشأة جوا النص، وإلا (لو هاد الاتصال مخصص أصلاً
+  // لمنشأة واحدة بوضع "لكل منشأة رقمها") منستخدم المنشأة الافتراضية تبع
+  // الاتصال مباشرة بدون ما نحتاج الكود إطلاقاً
+  const slug = extractSlugFromMessage(body);
+  // كود إحالة اختياري (QR مشاهير أو رابط دعوة صديق) - بواتساب بيجي جوا نص
+  // الرسالة نفسها ("دعوة: CODE")، بس بشات الويب بيجي مباشرة عن طريق
+  // ?ref=CODE بالرابط (شوف webChat.service.js/join و WebChat.jsx) لأنه ما
+  // في نص رسالة مُعبّأ مسبقاً زي واتساب - msg._referralCode بتنمرّر جاهزة
+  const referralCodeStr = msg._referralCode || extractReferralCodeFromMessage(body);
+  let establishment = null;
+  if (slug) {
+    establishment = await Establishment.findOne({ slug, isActive: true });
+    if (!establishment) {
+      await reply(msg, "ما لقينا هاد المطعم/المحل، تأكد إنك ماسح QR الصحيح 🙏");
+      return true;
+    }
+  } else if (msg._defaultEstablishmentId) {
+    establishment = await Establishment.findById(msg._defaultEstablishmentId);
+  }
+
+  if (!establishment) return false;
+
+  // منفضّل البحث عن العميل عن طريق waId (معرّف واتساب ثابت ومضمون) قبل
+  // الرقم - عشان لو رقم العميل كان اتحل غلط قبل هيك واتصحح يدوياً، لسا
+  // نقدر نتعرف عليه صح بالمرات الجاية
+  const existingCustomer = (await Customer.findOne({ waId })) || (await Customer.findOne({ phone: resolvedPhone }));
+
+  if (existingCustomer) {
+    if (existingCustomer.waId !== waId) {
+      existingCustomer.waId = waId;
+      await existingCustomer.save();
+    }
+
+    const existingProfile = await CustomerProfile.findOne({
+      customerId: existingCustomer._id,
+      establishmentId: establishment._id,
+    });
+
+    if (!existingProfile) {
+      await completeFirstVisitRegistration({ msg, customer: existingCustomer, establishment, waId, referralCode: referralCodeStr });
+      return true;
+    }
+
+    await handleReturnVisit({ msg, customer: existingCustomer, profile: existingProfile, establishment, waId });
+    return true;
+  }
+
+  // 🔒 رجّعنا شرط "لازم يكون جاي فعلياً من مسح QR" (isValidQrVisit) قبل
+  // ما نبلّش تسجيل عميل جديد كلياً - بطلب صريح: أول تسجيل لازم يجي من
+  // مسح QR حقيقي بكاميرا الجوال العادية (?src=qr بالرابط، أو حتى ماسح
+  // QR جوا الشات لو صار بطريقة ما بدون ذلك). الزيارات يلي بعد هيك (بعد
+  // أول تسجيل) لازم حصراً تجي من الماسح جوا الشات (InChatQrScanner
+  // بـWebChat.jsx) - شوف isValidQrVisit فوق و"requireInChatRescan" يلي
+  // بتستخدمه handleReturnVisit تحت. بينطبق بس على شات الويب (شوف
+  // isValidQrVisit فوق - بترجع true دايماً لرسائل واتساب العادية).
+  //
+  // ⚠️ ملاحظة: هاد بالضبط الشرط يلي كان اتشال قبل هيك لأنه سبّب احتكاك
+  // حقيقي على آيفون تحديداً (اختلاف سياق التخزين بين المتصفح والتطبيق
+  // المثبّت بيخلي إشارة "مسح QR" ما توصل صح أحياناً، فيضل العميل عالق
+  // ما يقدر يسجل). لو رجعت نفس المشكلة، هاد أول مكان نرجع نفحصه.
+  if (!(await isValidQrVisit(msg, establishment._id))) {
+    await reply(msg, "لتسجّل لأول مرة، لازم تمسح رمز QR الموجود بالمحل عن طريق كاميرا جوالك مباشرة 📷🙏");
+    return true;
+  }
+
+  // عميل جديد كلياً - منسأله عن اسمه ومنخزن حالة المحادثة
+  // لحظة "قراءة QR" الفعلية (شوف qrScannedAt بموديل WhatsAppSession) -
+  // بشات الويب بتوصل جاهزة من الفرونت إند (msg._qrScannedMsAgo، فرق
+  // زمني من لحظة تحميل الصفحة فعلياً - شوف pageLoadAtRef بـWebChat.jsx)، وبواتساب ما في
+  // زرار "قراءة" منفصل عندنا فبنعتبر أول رسالة توصلنا هي أقرب تقريب
+  // (نفس اللحظة). resolveQrScannedAt بترفض أي قيمة غير منطقية (مستقبلية،
+  // أو قديمة جداً - أكتر من ساعة - يمكن تلاعب أو ساعة جهاز غلط) وترجع
+  // الوقت الحالي بدلها بهيك الحالات.
+  const qrScannedAt = resolveQrScannedAt(msg._qrScannedMsAgo);
+  await WhatsAppSession.findOneAndUpdate(
+    { waId },
+    { waId, establishmentId: establishment._id, state: "awaiting_name", pendingReferralCode: referralCodeStr, lastMessageAt: new Date(), qrScannedAt },
+    { upsert: true }
+  );
+  const welcomeMessageText =
+    `أهلاً بكــــــــ في مجتمع ${establishment.name} 🫶🏻 \n` +
+    `يسعدنا انضمامك إلى المجتمع 🌿\n\n` +
+    `كــــل زيارة للمطعم تعني نقاط أكثر \n\n` +
+    `لتكون جزء من هذا المجتمع \n` +
+    `يُرجى تزويدي بالإسم الكريم 〽️`;
+  // 🩹 [إصلاح] skipHistory:true - نفس تفسير رسائل الهاندشيك فوق. ما
+  // بيأثر على واتساب الحقيقي (skipHistory بيتجاهل بالكامل بمسار
+  // enqueueSend، مالوش علاقة بحفظ رسائل واتساب أصلاً) - بيأثر بس على
+  // شات الويب لما تكون الرسالة "صامتة" (msg._silent، شوف reply() فوق).
+  await reply(msg, welcomeMessageText, { skipHistory: true });
+  await followUpService.scheduleStallReminder({
+    customerId: null,
+    establishmentId: establishment._id,
+    waId,
+    state: "awaiting_name",
+    message: welcomeMessageText,
+  });
+  return true;
 }
 
 // بتعامل مع "زيارة متكررة" (عميل عنده CustomerProfile أصلاً بهاي المنشأة) -
