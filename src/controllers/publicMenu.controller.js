@@ -41,6 +41,7 @@ const getPublicMenu = asyncHandler(async (req, res) => {
       price: product.price,
       imageUrl: product.imageUrl,
       isNew: product.isNewItem,
+      description: product.description || null,
     });
   }
 

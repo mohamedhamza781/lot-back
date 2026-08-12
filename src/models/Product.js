@@ -24,6 +24,13 @@ const productSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    // شرح قصير اختياري تحت اسم الصنف بالمنيو (مكوّنات، طريقة تقديم...) -
+    // مش إجباري، ممكن يضل فاضي/null لأي صنف مش محتاج توضيح
+    description: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     imageUrl: {
       type: String,
       default: null,

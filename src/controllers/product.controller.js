@@ -11,7 +11,7 @@ async function ensureCategoryBelongsToTenant(categoryId, establishmentId) {
 // POST /api/products
 const createProduct = asyncHandler(async (req, res) => {
   const establishmentId = req.tenantId;
-  const { categoryId, name, price, imageUrl, isNew, order } = req.body;
+  const { categoryId, name, price, imageUrl, isNew, order, description } = req.body;
 
   if (!categoryId || !name || price === undefined) {
     throw new ApiError(400, "categoryId والاسم والسعر مطلوبين");
@@ -26,6 +26,8 @@ const createProduct = asyncHandler(async (req, res) => {
     imageUrl,
     isNewItem: isNew,
     order,
+    // description اختياري - لو ما انبعت أو جاي فاضي، بيضل null (شوف default بالموديل)
+    description: description && description.trim() ? description.trim() : null,
   });
 
   return ApiResponse(res, 201, product, "تم إضافة الصنف");
@@ -44,12 +46,17 @@ const listProducts = asyncHandler(async (req, res) => {
 // PATCH /api/products/:id
 const updateProduct = asyncHandler(async (req, res) => {
   const establishmentId = req.tenantId;
-  const allowedFields = ["categoryId", "name", "price", "imageUrl", "order", "isActive"];
+  const allowedFields = ["categoryId", "name", "price", "imageUrl", "order", "isActive", "description"];
   const updates = {};
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
   }
   if (req.body.isNew !== undefined) updates.isNewItem = req.body.isNew;
+  // description اختياري - نص فاضي بيترجم لـnull (بدل ما يتخزن "" ويعتبر
+  // "موجود" بالغلط بأي فحص Boolean لاحقاً)
+  if (updates.description !== undefined) {
+    updates.description = updates.description && updates.description.trim() ? updates.description.trim() : null;
+  }
 
   if (updates.categoryId) {
     await ensureCategoryBelongsToTenant(updates.categoryId, establishmentId);
