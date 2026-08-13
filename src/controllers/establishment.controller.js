@@ -84,6 +84,7 @@ const updateEstablishment = asyncHandler(async (req, res) => {
     "engagementPoints",
     "botTimings",
     "notificationSettings",
+    "webChatFollowUpsPaused",
     "subscriptionStatus",
     "isActive",
     "plan",

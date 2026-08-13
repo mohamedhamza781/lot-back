@@ -87,6 +87,7 @@ const updateEstablishmentSchema = z.object({
       engagementPoints: engagementPointsSchema,
       botTimings: botTimingsSchema,
       notificationSettings: notificationSettingsSchema,
+      webChatFollowUpsPaused: z.boolean(),
       subscriptionStatus: z.enum(["active", "trial", "suspended", "cancelled"]),
       isActive: z.boolean(),
       plan: z.enum(["تجريبي", "أساسي", "احترافي"]),

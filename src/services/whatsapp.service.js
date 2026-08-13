@@ -845,13 +845,30 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
       `*المزيد والمزيد من النقاط*`
   );
 
-  // 🩹 منحط الجلسة على "مستنيين صورة" فوراً هون (مش منستنى الرسالة
-  // المجدولة تحت جاي بعد PHOTO_REQUEST_DELAY_MS عشان تحطها) - قبل هيك كانت
-  // الجلسة تضل "idle" وبدون establishmentId خلال الفترة يلي بين رسالة
-  // "أهلاً ألف" وبين وصول رسالة "ابعت صورة الوجبة" المجدولة، فلو العميل
-  // بعت الصورة من راسه بهاي الفترة (شي متوقع ومنطقي جداً)، ما كان في أي
-  // خطوة awaiting_* فعالة تستقبلها ولا establishment معروف لنربطها فيه -
-  // فكانت الصورة (وأي رسالة تانية) بتضيع بصمت تماماً بدون أي رد.
+  // 🩹 [جديد] لو صاحب المنشأة عطّل مؤقتاً سلسلة رسائل المتابعة لعملاء
+  // شات الويب (establishment.webChatFollowUpsPaused) - ما منجدول أي شي
+  // بعد رسالة الترحيب فوق (طلب صورة/تقييم/إغلاق تلقائي...). بتضل الحالة
+  // "idle" (بدل "awaiting_photo") عشان ما يصير في أي تذكير أو ملاحقة
+  // تلقائية - العميل حر يرسل إلنا وقتما بده بدون أي إلحاح آلي. ما بيأثر
+  // على بوت الواتساب الحقيقي إطلاقاً (شرط msg._isWebChat).
+  const skipWebChatFollowUps = msg._isWebChat && establishment.webChatFollowUpsPaused;
+
+  if (skipWebChatFollowUps) {
+    await WhatsAppSession.findOneAndUpdate(
+      { waId },
+      {
+        waId,
+        establishmentId: establishment._id,
+        state: "idle",
+        pendingName: null,
+        pendingReferralCode: null,
+        lastMessageAt: new Date(),
+      },
+      { upsert: true }
+    );
+    return;
+  }
+
   await WhatsAppSession.findOneAndUpdate(
     { waId },
     {
@@ -983,6 +1000,29 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
 
   // 🩹 نفس تفسير التعليق المطابق فوق بـhandleReturnVisit - منحط الجلسة على
   // "مستنيين صورة" فوراً هون بدل ما نستنى الرسالة المجدولة تحت.
+  //
+  // 🩹 [جديد] ونفس منطق الإيقاف المؤقت لعملاء شات الويب (شوف الشرح المفصّل
+  // بـhandleReturnVisit فوق) - لو establishment.webChatFollowUpsPaused
+  // مفعّل، بتوقف السلسلة هون مباشرة بعد رسالة "أهلاً بكم" فوق، وتضل
+  // الحالة "idle" بدون أي تذكير أو ملاحقة تلقائية
+  const skipWebChatFollowUps = msg._isWebChat && establishment.webChatFollowUpsPaused;
+
+  if (skipWebChatFollowUps) {
+    await WhatsAppSession.findOneAndUpdate(
+      { waId },
+      {
+        waId,
+        establishmentId: establishment._id,
+        state: "idle",
+        pendingName: null,
+        pendingReferralCode: null,
+        lastMessageAt: new Date(),
+      },
+      { upsert: true }
+    );
+    return;
+  }
+
   await WhatsAppSession.findOneAndUpdate(
     { waId },
     {
