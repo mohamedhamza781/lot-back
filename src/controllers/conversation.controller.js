@@ -1,8 +1,26 @@
 const mongoose = require("mongoose");
+const fs = require("fs/promises");
 const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
-const { WebChatMessage, Customer, BotVisit } = require("../models");
+const { WebChatMessage, Customer, BotVisit, Establishment } = require("../models");
+const cloudinaryService = require("../services/cloudinary.service");
+
+// نفس منطق resolveUploadedImageUrl بـwebChat.controller.js: برفع الصورة
+// المحلية (بعد ما multer حفظها وimageOptimize ضغطها) على Cloudinary لو
+// مضبوط، وبيرجع الرابط النهائي - غير هيك بيرجع المسار المحلي زي ما هو
+async function resolveUploadedImageUrl(file, localUrlPath) {
+  if (cloudinaryService.isConfigured()) {
+    try {
+      const cloudUrl = await cloudinaryService.uploadImage(file.path, "lotality/webchat");
+      fs.unlink(file.path).catch(() => {});
+      return cloudUrl;
+    } catch (err) {
+      console.error("conversation.controller: فشل الرفع على Cloudinary، رح نستخدم التخزين المحلي:", err.message);
+    }
+  }
+  return localUrlPath;
+}
 
 // "المحادثة" هون = كل رسائل شات الويب المتبادلة مع نفس waId (شوف
 // WebChatMessage.js) - هاي المحادثات الوحيدة المخزّنة بالكامل عندنا (رسائل
@@ -103,6 +121,39 @@ const getConversation = asyncHandler(async (req, res) => {
   });
 });
 
+// POST /api/conversations/:waId/message   (form-data: text اختياري + image اختياري)
+// بترسل رسالة يدوية (نص و/أو صورة) من صاحب المنشأة مباشرة لعميل شات الويب
+// من صفحة "المحادثات" - نفس فكرة sendWebChatMessage بـcustomer.controller.js
+// بس هون بنعرف العميل مباشرة عبر waId (مش customerId)، وبتدعم إرفاق صورة
+const sendMessage = asyncHandler(async (req, res) => {
+  const establishmentId = req.tenantId;
+  if (!establishmentId) throw new ApiError(400, "establishmentId مطلوب");
+
+  const { waId } = req.params;
+  const webChatService = require("../services/webChat.service");
+
+  if (!webChatService.isValidWebChatId(waId)) {
+    throw new ApiError(400, "ما فينا نبعت رسالة شات ويب لهاد العميل");
+  }
+
+  const text = (req.body.text || "").trim();
+  if (!text && !req.file) throw new ApiError(400, "لازم نص أو صورة على الأقل");
+
+  const imageUrl = req.file ? await resolveUploadedImageUrl(req.file, `/uploads/meal-photos/${req.file.filename}`) : null;
+
+  const establishment = await Establishment.findById(establishmentId).select("name");
+
+  await webChatService.sendAdminMessage({
+    waId,
+    establishmentId,
+    text,
+    imageUrl,
+    establishmentName: establishment?.name,
+  });
+
+  return ApiResponse(res, 200, { imageUrl }, "تم إرسال الرسالة");
+});
+
 // DELETE /api/conversations/:waId   (بيحذف كل سجل رسائل المحادثة - ما بيمس حساب العميل ولا نقاطه)
 const deleteConversation = asyncHandler(async (req, res) => {
   const establishmentId = req.tenantId;
@@ -115,4 +166,4 @@ const deleteConversation = asyncHandler(async (req, res) => {
   return ApiResponse(res, 200, null, "تم حذف المحادثة");
 });
 
-module.exports = { listConversations, getConversation, deleteConversation };
+module.exports = { listConversations, getConversation, sendMessage, deleteConversation };

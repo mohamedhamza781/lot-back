@@ -1,7 +1,9 @@
 const express = require("express");
-const { listConversations, getConversation, deleteConversation } = require("../controllers/conversation.controller");
+const { listConversations, getConversation, sendMessage, deleteConversation } = require("../controllers/conversation.controller");
 const { protect } = require("../middleware/auth.middleware");
 const { resolveTenant } = require("../middleware/tenant.middleware");
+const uploadMealPhoto = require("../middleware/webChatUpload.middleware");
+const optimizeUploadedImage = require("../middleware/imageOptimize.middleware.js");
 
 const router = express.Router();
 
@@ -9,6 +11,17 @@ router.use(protect, resolveTenant);
 
 router.get("/", listConversations);
 router.get("/:waId", getConversation);
+router.post(
+  "/:waId/message",
+  (req, res, next) => {
+    uploadMealPhoto.single("image")(req, res, (err) => {
+      if (err) return next(err);
+      next();
+    });
+  },
+  optimizeUploadedImage,
+  sendMessage
+);
 router.delete("/:waId", deleteConversation);
 
 module.exports = router;

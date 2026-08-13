@@ -106,27 +106,33 @@ function buildAdapter(waId, establishmentId) {
   };
 }
 
-// بتتنادى من الداشبورد (صفحة العملاء) لما صاحب المنشأة يبعت رسالة يدوية
-// لعميل شات الويب مباشرة - مختلفة كلياً عن رحلة البوت الأوتوماتيكية
-// (handleIncomingMessage)، هاي مجرد رسالة "من صاحب المنشأة" بتترسل زي ما
-// هي بدون أي منطق حالات. بتنحفظ بالتاريخ دايماً (عشان تبين لما العميل
-// يفتح/يريفرش شاته)، وبتتوصل لايف لو العميل متصل هلق بالـsocket، وإلا
-// بتترسل كإشعار Push (لو مشترك فيه ومفعّل VAPID بالباك إند)
-async function sendAdminMessage({ waId, establishmentId, text, establishmentName }) {
+// بتتنادى من الداشبورد (صفحة العملاء أو صفحة المحادثات) لما صاحب المنشأة
+// يبعت رسالة يدوية لعميل شات الويب مباشرة - مختلفة كلياً عن رحلة البوت
+// الأوتوماتيكية (handleIncomingMessage)، هاي مجرد رسالة "من صاحب المنشأة"
+// بتترسل زي ما هي بدون أي منطق حالات. بتنحفظ بالتاريخ دايماً (عشان تبين
+// لما العميل يفتح/يريفرش شاته)، وبتتوصل لايف لو العميل متصل هلق بالـ
+// socket، وإلا بتترسل كإشعار Push (لو مشترك فيه ومفعّل VAPID بالباك إند)
+//
+// 🆕 imageUrl اختياري - بتسمح لصاحب المنشأة يرفق صورة مع رسالته (أو يبعت
+// صورة لحالها بدون نص) - نفس فكرة رسائل صور الوجبات يلي العميل بيبعتها،
+// بس بالاتجاه المعاكس. لازم نص أو صورة على الأقل (مش الاثنين فاضيين).
+async function sendAdminMessage({ waId, establishmentId, text, imageUrl, establishmentName }) {
   if (!isValidWebChatId(waId)) throw new Error("هاد العميل مش عنده حساب شات ويب - ما فينا نوصله رسالة من هون");
-  if (!text || !text.trim()) throw new Error("نص الرسالة مطلوب");
 
-  const trimmed = text.trim();
-  await saveMessage({ waId, establishmentId, from: "bot", text: trimmed });
+  const trimmed = (text || "").trim();
+  if (!trimmed && !imageUrl) throw new Error("لازم نص أو صورة على الأقل");
+
+  await saveMessage({ waId, establishmentId, from: "bot", text: trimmed, imageUrl: imageUrl || null });
 
   const entry = activeChats.get(waId);
   if (entry) {
-    entry.socket.emit("bot_message", { text: trimmed, at: new Date().toISOString() });
+    entry.socket.emit("bot_message", { text: trimmed, imageUrl: imageUrl || null, at: new Date().toISOString() });
   } else {
     // العميل مسكّر التاب حالياً - منجرّب نوصله إشعار Push بدل ما تضيع
     // الرسالة بصمت (ensureConfigured بترجع false بهدوء لو ما في مفاتيح
     // VAPID، وsendPush بترجع false لو ما عنده اشتراك أصلاً - مافي مشكلة)
-    await pushService.sendPush(waId, { title: establishmentName || "رسالة جديدة", body: trimmed }).catch(() => {});
+    const pushBody = trimmed || "📷 صورة جديدة";
+    await pushService.sendPush(waId, { title: establishmentName || "رسالة جديدة", body: pushBody }).catch(() => {});
   }
 }
 
