@@ -35,11 +35,16 @@ const getPublicMenu = asyncHandler(async (req, res) => {
   for (const product of products) {
     const key = product.categoryId.toString();
     if (!productsByCategory[key]) productsByCategory[key] = [];
+    // توافق عكسي: أصناف قديمة رفع إلها صورة واحدة بس قبل ميزة الـ٣ صور
+    // (imageUrls فاضية بالداتابيز) - منستخدم imageUrl القديم كأول/وحيد
+    // عنصر بالمصفوفة عشان ديالوغ المعرض يضل شغال إلها بدون أي migration
+    const imageUrls = product.imageUrls?.length ? product.imageUrls : product.imageUrl ? [product.imageUrl] : [];
     productsByCategory[key].push({
       id: product._id,
       name: product.name,
       price: product.price,
       imageUrl: product.imageUrl,
+      imageUrls,
       isNew: product.isNewItem,
       description: product.description || null,
     });
