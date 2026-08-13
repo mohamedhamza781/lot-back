@@ -16,7 +16,7 @@
 
 const crypto = require("crypto");
 const { Server } = require("socket.io");
-const { Establishment, WebChatMessage, Customer, BotVisit } = require("../models");
+const { Establishment, WebChatMessage, Customer, BotVisit, CustomerProfile } = require("../models");
 const whatsappService = require("./whatsapp.service");
 const pushService = require("./push.service");
 
@@ -260,6 +260,18 @@ function initWebChat(server) {
         const latestVisit = await BotVisit.findOne({ waId }).sort({ createdAt: -1 }).select("status");
         const chatLocked = !latestVisit || latestVisit.status === "completed";
 
+        // 🩹 [إصلاح] وقت آخر زيارة فعلية (من CustomerProfile، نفس الحقل يلي
+        // whatsapp.service.js/handleReturnVisit بيعتمد عليه لحساب نافذة الـ١٢
+        // ساعة) - هاد هو مرجع الوقت "الحقيقي" (سيرفر)، عكس lastQrScanKey
+        // بالفرونت إند يلي بس localStorage محلي وممكن يضيع (كاش انمسح،
+        // جهاز/متصفح تاني، اختصار PWA انثبّت من جديد...) رغم إنه الزيارة
+        // خلصت فعلياً وعدّت أكتر من ١٢ ساعة. من دون هاد الحقل، الفرونت إند
+        // ما كان عنده أي طريقة يتحقق فيها من الوقت الحقيقي لو localStorage
+        // ضاع - فزر "امسح QR الآن" كان يضل مخفي للأبد بهاي الحالة، حتى لو
+        // السيرفر نفسه (chatLocked=true) عارف إنه الزيارة خلصت من زمان.
+        const customer = isReturningChatId ? await Customer.findOne({ waId }) : null;
+        const profile = customer ? await CustomerProfile.findOne({ customerId: customer._id, establishmentId: establishment._id }).select("lastVisitAt") : null;
+
         socket.emit("joined", {
           chatId: waId,
           establishmentName: establishment.name,
@@ -269,6 +281,7 @@ function initWebChat(server) {
           history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, imageUrl: m.imageUrl || null, at: m.at })),
           customerExists,
           chatLocked,
+          lastVisitAt: profile?.lastVisitAt ? profile.lastVisitAt.getTime() : null,
         });
       } catch (err) {
         console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
