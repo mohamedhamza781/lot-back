@@ -24,6 +24,17 @@ const pushService = require("./push.service");
 // ما نحمّل الصفحة ببيانات زايدة لو محادثة قديمة طويلة كتير)
 const HISTORY_LIMIT = 200;
 
+// 🩹 [إصلاح جذري] نفس نافذة الـ١٢ ساعة يلي whatsapp.service.js (VISIT_WINDOW_MS)
+// وWebChat.jsx (QR_REMINDER_WINDOW_MS) بيعتمدوا عليها - هلق منحسب هون
+// مباشرة "لازم تظهر أيقونة امسح QR ولا لأ" على السيرفر نفسه (مصدر الحقيقة
+// الوحيد)، ومنبعتها كـboolean جاهز (showQrRescanIcon) بدل ما نسيب الفرونت
+// إند يحسبها بنفسه اعتماداً على localStorage/ساعة الجهاز المحلية - يلي
+// ممكن تضيع أو تتأخر بالمزامنة (كاش، جهاز/متصفح تاني، PWA بالخلفية...).
+// هيك ضمنّا إنه أي جهاز عدّت عليه فعلياً ١٢ ساعة، أول ما يتصل (أو يعيد
+// الاتصال - شوف visibilitychange بـWebChat.jsx) بيوصله القرار جاهز
+// وصحيح ١٠٠% من السيرفر مباشرة، بغض النظر عن أي حالة محلية عنده.
+const QR_REMINDER_WINDOW_MS = 12 * 60 * 60 * 1000;
+
 // رسالة "التفعيل الصامت" (زي مسح QR متكرر) - مش رسالة حقيقية من العميل،
 // فما بنخزّنها بالتاريخ عشان ما تظهر كفقاعة فاضية بالمحادثة بعد الريفرش
 const SILENT_TRIGGER_TEXT = "•";
@@ -288,6 +299,12 @@ function initWebChat(server) {
           ? latestVisit.createdAt.getTime()
           : null;
 
+        // 🩹 [إصلاح جذري] القرار النهائي محسوب هون بالكامل من طرف السيرفر:
+        // الزيارة خلصت (chatLocked) + عندنا مرجع وقت حقيقي (lastVisitAtMs)
+        // + فعلاً عدّت ١٢ ساعة عليه. الفرونت إند بس بيعرض هاي القيمة زي ما
+        // هي (شوف WebChat.jsx) - ما بيعيد حساب أو يعتمد على أي شي محلي.
+        const showQrRescanIcon = Boolean(chatLocked && lastVisitAtMs && Date.now() - lastVisitAtMs >= QR_REMINDER_WINDOW_MS);
+
         socket.emit("joined", {
           chatId: waId,
           establishmentName: establishment.name,
@@ -298,6 +315,7 @@ function initWebChat(server) {
           customerExists,
           chatLocked,
           lastVisitAt: lastVisitAtMs,
+          showQrRescanIcon,
         });
       } catch (err) {
         console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
