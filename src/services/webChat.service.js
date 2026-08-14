@@ -257,7 +257,7 @@ function initWebChat(server) {
         // زيارة جديدة يقدر يتفاعل فيها من جديد. هاد بس بيقفل "الإرسال" من
         // طرف العميل - رسائل صاحب المنشأة اليدوية (sendAdminMessage) لسا
         // بتوصله عادي بغض النظر عن هاد القفل.
-        const latestVisit = await BotVisit.findOne({ waId }).sort({ createdAt: -1 }).select("status");
+        const latestVisit = await BotVisit.findOne({ waId }).sort({ createdAt: -1 }).select("status createdAt");
         const chatLocked = !latestVisit || latestVisit.status === "completed";
 
         // 🩹 [إصلاح] وقت آخر زيارة فعلية (من CustomerProfile، نفس الحقل يلي
@@ -272,6 +272,22 @@ function initWebChat(server) {
         const customer = isReturningChatId ? await Customer.findOne({ waId }) : null;
         const profile = customer ? await CustomerProfile.findOne({ customerId: customer._id, establishmentId: establishment._id }).select("lastVisitAt") : null;
 
+        // 🩹 [إصلاح 2] profile.lastVisitAt بينضبط بس جوا handleReturnVisit
+        // (زيارة راجعة ناجحة) - عميل زيارته الوحيدة لسا كانت "التسجيل
+        // الأول" (completeFirstVisitRegistration) هاد الحقل عنده بيضل
+        // null للأبد، فمهما رجع يفتح الشات كان عم نبعت lastVisitAt: null
+        // للفرونت إند، وبالتالي زر "امسح QR الآن" كان يضل مخفي للأبد إله
+        // (showQrRescanIcon بـWebChat.jsx ما بتظهر الأيقونة من غير مرجع
+        // وقت حقيقي). لما profile.lastVisitAt يكون null، منستخدم
+        // latestVisit.createdAt (وقت تسجيل آخر زيارة، موجودة أصلاً بنفس
+        // الكويري فوق) كبديل - نفس المعنى تماماً بالنسبة لعميل زيارته
+        // الوحيدة كانت الأولى.
+        const lastVisitAtMs = profile?.lastVisitAt
+          ? profile.lastVisitAt.getTime()
+          : latestVisit?.createdAt
+          ? latestVisit.createdAt.getTime()
+          : null;
+
         socket.emit("joined", {
           chatId: waId,
           establishmentName: establishment.name,
@@ -281,7 +297,7 @@ function initWebChat(server) {
           history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, imageUrl: m.imageUrl || null, at: m.at })),
           customerExists,
           chatLocked,
-          lastVisitAt: profile?.lastVisitAt ? profile.lastVisitAt.getTime() : null,
+          lastVisitAt: lastVisitAtMs,
         });
       } catch (err) {
         console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
