@@ -381,6 +381,12 @@ const MESSAGES = {
     `بكلمة *نعم* 🌹🫡`,
 };
 
+// 🩹 [جديد] رسالة التذكير القصيرة المستقلة - بتنبعت لعملاء واتساب الحقيقيين
+// (مش شات الويب) بدل ما نعيد بعت نص الرسالة الأصلية بالحرف من جديد. هيك
+// العميل بياخد إشعار خفيف تحت آخر رسالة ما جاوب عليها، بدون ما يشوف نفس
+// الرسالة الطويلة (طلب الصورة مثلاً) تتكرر من جديد بالمحادثة.
+const STALL_REMINDER_TEXT = "؟!";
+
 const STATE_BY_TYPE = {
   meal_photo_request: "awaiting_photo",
   rating_request: "awaiting_rating",
@@ -503,7 +509,10 @@ async function processDueFollowUps() {
               // داعي لتصفير إضافي هون.
               console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لـ${followUp.stallState} وما رد، واقفين بانتظار جوابه`);
             } else {
-              await sendMessageFn(followUp.waId, followUp.stallMessage, followUp.establishmentId);
+              // 🩹 [جديد] منبعت رسالة تذكير قصيرة مستقلة (STALL_REMINDER_TEXT)
+              // بدل ما نعيد بعت followUp.stallMessage الكامل من جديد - نفس
+              // مبدأ شات الويب (تعليم/تذكير خفيف بدون تكرار النص الطويل).
+              await sendMessageFn(followUp.waId, STALL_REMINDER_TEXT, followUp.establishmentId);
               await scheduleStallReminder({
                 customerId: followUp.customerId,
                 establishmentId: followUp.establishmentId,
