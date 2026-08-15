@@ -64,10 +64,11 @@ async function getStallReminderDelayMs(establishmentId) {
   return DEFAULT_STALL_REMINDER_MINUTES * 60 * 1000;
 }
 
-// أقصى عدد مرات نكرر فيها نفس التذكير قبل ما نستسلم ونوقف - حماية من إنه
-// نظل نبعت لنفس الرقم للأبد لو حظر البوت أو تجاهله تماماً (سلوك زي هيك
-// شبيه بالسبام من ناحية واتساب وممكن يعرّض الحساب لتقييد إضافي)
-const MAX_STALL_REPEATS = 3;
+// ✅ [تحديث] تذكير واتساب صار مرة وحدة بس (بدل 3 مرات سابقاً) - نفس مبدأ
+// شات الويب بالظبط: تذكير خفيف وحيد على السؤال العالق، وبعدها منوقف
+// ومنستنى جواب العميل بدون أي إزعاج إضافي (حماية من سلوك يشبه السبام
+// وممكن يعرّض الحساب لتقييد من واتساب)
+const MAX_STALL_REPEATS = 1;
 
 const CHECK_INTERVAL_MS = 60 * 1000; // دقيقة (رجّعت من قيمة التجربة 5 ثواني)
 
@@ -488,31 +489,22 @@ async function processDueFollowUps() {
             });
             console.log(`followUp.service: ${followUp.waId} - تعليم رسالة شات ويب بعلامة تذكير (بدون إعادة إرسال)`);
           } else {
+            // ✅ [تحديث] تذكير واحد بس (MAX_STALL_REPEATS = 1) - نفس مبدأ
+            // شات الويب بالظبط: منبعت رسالة تذكير قصيرة مستقلة
+            // (STALL_REMINDER_TEXT) بدل ما نعيد بعت followUp.stallMessage
+            // الكامل من جديد، وبعدها منوقف نهائياً بدون ما نجدول أي تذكير
+            // تاني - منسيب الجلسة زي ما هي (awaiting_*) ومنستنى جواب
+            // العميل، بدل ما نصفّرها لـidle. لو العميل رجع ورد بعد فترة
+            // (حتى لو بعد ساعات، طالما لسا ضمن نافذة الزيارة 12 ساعة أو
+            // قبل ما تنطبق حماية الجلسة العالقة SESSION_STALE_MS الـ24
+            // ساعة بـwhatsapp.service.js)، البوت لازم يتفاعل معها طبيعي
+            // ويكمّل من نفس الخطوة، مش يتجاهلها أو يفسّرها غلط.
             const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
-            if (nextRepeatCount >= MAX_STALL_REPEATS) {
-              // 🩹 [إصلاح] وصلنا أقصى عدد تذكيرات وما رد - منوقف بس (بدون
-              // تذكير جديد) ومنسيب الجلسة زي ما هي، بدل ما نصفّرها لـidle
-              // فوراً. هيك بالنسبة لكل حالات awaiting_* (مش بس الثلاث
-              // القدامى: awaiting_meal_name/awaiting_photo/awaiting_visit_end) -
-              // لو العميل رجع ورد بعد فترة (حتى لو بعد ساعات، طالما لسا
-              // ضمن نافذة الزيارة 12 ساعة أو قبل ما تنطبق حماية الجلسة
-              // العالقة SESSION_STALE_MS الـ24 ساعة بـwhatsapp.service.js)،
-              // البوت لازم يتفاعل معها طبيعي ويكمّل من نفس الخطوة، مش
-              // يتجاهلها أو يفسّرها غلط.
-              // ⚠️ قبل هيك كنا بنصفّر awaiting_name/awaiting_phone_confirm/
-              // awaiting_rating لـidle هون فوراً (بعد ~15-20 دقيقة بس حسب
-              // مدة التذكير)، وهاد كان يكسر بالضبط هالسيناريو: عميل تأخر
-              // بالرد بس رجع وردّ قبل ما تخلص الـ12 ساعة - كانت جلسته
-              // تنصفّر تلقائياً قبل ما يوصل رده أصلاً. الحماية من الجلسات
-              // العالقة للأبد موجودة أصلاً بشكل عام بـSESSION_STALE_MS
-              // (24 ساعة من lastMessageAt) بـwhatsapp.service.js، فما في
-              // داعي لتصفير إضافي هون.
-              console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لـ${followUp.stallState} وما رد، واقفين بانتظار جوابه`);
-            } else {
-              // 🩹 [جديد] منبعت رسالة تذكير قصيرة مستقلة (STALL_REMINDER_TEXT)
-              // بدل ما نعيد بعت followUp.stallMessage الكامل من جديد - نفس
-              // مبدأ شات الويب (تعليم/تذكير خفيف بدون تكرار النص الطويل).
-              await sendMessageFn(followUp.waId, STALL_REMINDER_TEXT, followUp.establishmentId);
+            await sendMessageFn(followUp.waId, STALL_REMINDER_TEXT, followUp.establishmentId);
+            console.log(`followUp.service: ${followUp.waId} - بعتنا تذكير وحيد لـ${followUp.stallState}، واقفين بانتظار جوابه (بدون تذكير إضافي)`);
+            if (nextRepeatCount < MAX_STALL_REPEATS) {
+              // احتياطي فقط لو المنشأة رفعت MAX_STALL_REPEATS مستقبلاً لأكتر
+              // من 1 - بيرجع يجدول تذكير إضافي بنفس المنطق القديم
               await scheduleStallReminder({
                 customerId: followUp.customerId,
                 establishmentId: followUp.establishmentId,
