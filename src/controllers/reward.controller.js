@@ -1,7 +1,8 @@
 const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
-const { Reward } = require("../models");
+const { Reward, Establishment } = require("../models");
+const pushService = require("../services/push.service");
 
 // POST /api/rewards
 const createReward = asyncHandler(async (req, res) => {
@@ -10,6 +11,23 @@ const createReward = asyncHandler(async (req, res) => {
   if (!name || !pointsCost) throw new ApiError(400, "اسم الجائزة وعدد النقاط مطلوبين");
 
   const reward = await Reward.create({ establishmentId, name, description, pointsCost });
+
+  // 🆕 [Push للهدايا] إشعار بثاً لكل عملاء المنشأة المشتركين بالإشعارات -
+  // بس لو الجائزة مفعّلة فعلاً (isActive=true افتراضياً وقت الإنشاء)، بدون
+  // ما نوقف إنشاء الجائزة لو فشل الإرسال لأي سبب (best-effort - نفس منطق
+  // promotion.controller.js/createPromotion بالضبط)
+  if (reward.isActive !== false) {
+    try {
+      const establishment = await Establishment.findById(establishmentId).select("name");
+      await pushService.sendPushToEstablishment(establishmentId, {
+        title: `🎁 هدية جديدة من ${establishment?.name || ""}`,
+        body: reward.description?.trim() || `${reward.name} - بـ${reward.pointsCost} نقطة`,
+      });
+    } catch (err) {
+      console.error("reward.controller: فشل إرسال إشعار الهدية:", err.message);
+    }
+  }
+
   return ApiResponse(res, 201, reward, "تم إضافة الجائزة");
 });
 

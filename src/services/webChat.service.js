@@ -113,6 +113,26 @@ function buildAdapter(waId, establishmentId) {
       }
       if (entry) {
         entry.socket.emit("bot_message", { text, at: new Date().toISOString() });
+      } else if (!skipHistory) {
+        // 🆕 [Push لرسائل البوت] العميل مسكّر التاب حالياً - نفس منطق
+        // sendAdminMessage تماماً: منجرّب نوصله إشعار Push بدل ما تضيع
+        // رسالة البوت بصمت (كان قبل هالإصلاح ما في أي إشعار إطلاقاً لردود
+        // البوت أثناء المحادثة الحية - awaiting_name، awaiting_photo...).
+        // skipHistory=true (هاندشيك التسجيل الآلي) مستثناة عمداً هون زي
+        // ما هي فوق بالحفظ - رسائل خلفية مش مفروض العميل يشوفها أصلاً.
+        try {
+          const estId = establishmentId || entry?.establishmentId;
+          let title = "عندك رسالة جديدة 🔔";
+          if (estId) {
+            const establishment = await Establishment.findById(estId).select("notificationSettings").lean();
+            if (establishment?.notificationSettings?.newMessageTitle) {
+              title = establishment.notificationSettings.newMessageTitle;
+            }
+          }
+          await pushService.sendPush(waId, { title, body: text.length > 90 ? `${text.slice(0, 90)}...` : text }).catch(() => {});
+        } catch (err) {
+          console.error("webChat.service: تعذّر إرسال إشعار Push لرسالة بوت:", err.message);
+        }
       }
       // 🆕 [تذكير شات الويب] منرجع معرّف الرسالة المحفوظة (لو انحفظت فعلاً)
       // عشان whatsapp.service.js/scheduleStallReminder يقدر يربطها لاحقاً
