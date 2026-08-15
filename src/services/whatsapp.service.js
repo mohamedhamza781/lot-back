@@ -888,6 +888,7 @@ async function handleReturnVisit({ msg, customer, profile, establishment, waId, 
       pendingReferralCode: null,
       lastMessageAt: new Date(),
       photoRequestSentAt: null,
+      invalidReplyNoticeSentAt: null,
     },
     { upsert: true }
   );
@@ -1042,6 +1043,7 @@ async function completeFirstVisitRegistration({ msg, customer, establishment, wa
       pendingReferralCode: null,
       lastMessageAt: new Date(),
       photoRequestSentAt: null,
+      invalidReplyNoticeSentAt: null,
     },
     { upsert: true }
   );
@@ -1085,15 +1087,23 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
     // بصمت بدل ما نرجع نطلب الصورة قبل وقتها.
     if (!session.photoRequestSentAt) return;
 
-    // ما بعتش صورة (وهاد بعد ما توصلته الرسالة الفعلية فعلاً) - منعيد
-    // بعتله نفس رسالة طلب الصورة الأصلية بالحرف (مش رسالة تصحيح مختلفة)،
-    // بنفس منطق التذكير المتكرر
+    // 🩹 [إصلاح] ما بعتش صورة (وهاد بعد ما توصلته الرسالة الفعلية فعلاً) -
+    // منعيد بعتله نفس رسالة طلب الصورة الأصلية بالحرف، بس *مرة وحدة بس*
+    // (نفس مبدأ stall_reminder) - قبل هيك كانت تنبعت من جديد على *كل*
+    // رسالة نصية يبعتها العميل بهاي الأثناء، يعني تكرار فعلي مستقل عن
+    // مؤقت التذكير المجدول. هلق أول رسالة غلط بتاخد التصحيح، وبعدها
+    // البوت ساكت وواقف يستنى الصورة الفعلية (تذكير "؟!" المجدول لسا
+    // شغّال بشكل مستقل زي العادة).
+    if (session.invalidReplyNoticeSentAt) return;
+
     const est = await Establishment.findById(session.establishmentId);
     const originalText = followUpService.MESSAGES.meal_photo_request({
       customerName: customer.name || "",
       estName: est?.name || "",
     });
     await reply(msg, originalText);
+    session.invalidReplyNoticeSentAt = new Date();
+    await session.save();
     return;
   }
   await followUpService.cancelPendingStallReminder(waId);
@@ -1167,6 +1177,7 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
 
   session.state = "awaiting_meal_name";
   session.lastMessageAt = new Date();
+  session.invalidReplyNoticeSentAt = null;
   await session.save();
 
   await followUpService.scheduleStallReminder({
@@ -1184,7 +1195,12 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
 async function handleMealNameResponse({ msg, waId, phone, body, session }) {
   if (!body) return; // رسالة بدون نص فعلي - نتجاهلها بصمت
   if (body.length < 2) {
+    // 🩹 [إصلاح] نفس مبدأ التصحيح لمرة وحدة بس (شوف handlePhotoResponse/
+    // handleVisitEndResponse فوق) - بدل ما تتكرر على كل رسالة قصيرة
+    if (session.invalidReplyNoticeSentAt) return;
     await reply(msg, "ممكن تكتبلنا اسم الأكلة؟ 🙏");
+    session.invalidReplyNoticeSentAt = new Date();
+    await session.save();
     return;
   }
 
@@ -1360,6 +1376,11 @@ function isAffirmative(body) {
 // معالجة رد العميل وهو بحالة "awaiting_visit_end"
 async function handleVisitEndResponse({ msg, waId, phone, body, session }) {
   if (!isAffirmative(body)) {
+    // 🩹 [إصلاح] رسالة توضيحية مرة وحدة بس (نفس مبدأ stall_reminder) - قبل
+    // هيك كانت تنبعت من جديد على *كل* رسالة ما تحتوي "نعم" يبعتها العميل
+    // بهاي الأثناء، يعني تكرار فعلي مستقل عن مؤقت التذكير المجدول.
+    if (session.invalidReplyNoticeSentAt) return;
+
     const est = await Establishment.findById(session.establishmentId);
     await reply(
       msg,
@@ -1372,6 +1393,8 @@ async function handleVisitEndResponse({ msg, waId, phone, body, session }) {
         `الزيارة ✨\n` +
         `مجتمع ${est?.name || ""} ™️`
     );
+    session.invalidReplyNoticeSentAt = new Date();
+    await session.save();
     return;
   }
   await followUpService.cancelPendingStallReminder(waId);

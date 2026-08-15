@@ -89,6 +89,20 @@ const whatsAppSessionSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // 🩹 [جديد] هل انبعتت رسالة "تصحيح" (مثلاً "لازم تبعت صورة" أو "اكتب
+    // نعم فور الانتهاء") مرة وحدة لهاي الجولة الحالية من نفس حالة الانتظار؟
+    // بدون هاد الحقل، handlePhotoResponse/handleVisitEndResponse كانوا
+    // بيعيدوا بعت نفس رسالة التصحيح الكاملة على *كل* رسالة غلط يبعتها
+    // العميل (نص عادي بدل صورة، أو أي شي غير "نعم") - يعني تكرار فعلي
+    // مستقل تماماً عن مؤقت stall_reminder المجدول، وده كان يبين وكأن
+    // البوت "ضل يكرر الرسالة". هلق: أول رسالة غلط بتاخد التصحيح مرة
+    // وحدة بس، وبعدها البوت ساكت وواقف يستنى الرد الصحيح (نفس مبدأ
+    // stall_reminder). بينصفّر لـnull كل مرة تدخل الجلسة حالة انتظار
+    // جديدة من الصفر (شوف نقاط الصفر بـwhatsapp.service.js وfollowUp.service.js).
+    invalidReplyNoticeSentAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );

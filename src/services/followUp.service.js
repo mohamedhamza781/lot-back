@@ -555,6 +555,11 @@ async function processDueFollowUps() {
           establishmentId: followUp.establishmentId,
           state: STATE_BY_TYPE[followUp.type],
           lastMessageAt: new Date(),
+          // 🩹 [إصلاح] سؤال جديد لسا انبعت - منصفّر علامة "تصحيح انبعت
+          // مرة" (invalidReplyNoticeSentAt) عشان لو العميل غلط بالرد على
+          // هاد السؤال الجديد، ياخد رسالة التصحيح مرة وحدة من جديد (مش
+          // يضل ممنوع منها بسبب سؤال قديم سابق)
+          invalidReplyNoticeSentAt: null,
           // بس لطلب صورة الوجبة تحديداً - عشان نميّز "توصلت الرسالة
           // الفعلية هلق" عن الفترة الصامتة قبلها (شوف الشرح بموديل
           // WhatsAppSession/photoRequestSentAt وhandlePhotoResponse)
