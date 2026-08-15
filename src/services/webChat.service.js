@@ -314,6 +314,17 @@ function initWebChat(server) {
         // هي (شوف WebChat.jsx) - ما بيعيد حساب أو يعتمد على أي شي محلي.
         const showQrRescanIcon = Boolean(chatLocked && lastVisitAtMs && Date.now() - lastVisitAtMs >= QR_REMINDER_WINDOW_MS);
 
+        // 🆕 [فتح المحادثة يدوياً] لو صاحب المنشأة فعّل adminChatOverride
+        // (زر "افتح المحادثة" بصفحة المحادثات بالداشبورد)، منفتح صندوق
+        // الكتابة عند العميل حتى لو أصلاً chatLocked=true (زيارته خلصت) -
+        // بدون ما نغيّر chatLocked نفسها (لسا بدنا نعرض بانر "امسح QR"
+        // الأصلي زي ما هو، بس نفتح الإدخال جنبه). منخزّنها بـsocket.data
+        // عشان client_message يعرف يتجاهل منطق البوت التلقائي وقت الفتح
+        // اليدوي (شوف الشرح جنب client_message تحت).
+        const adminChatOverride = Boolean(customer?.adminChatOverride);
+        socket.data.adminChatOverride = adminChatOverride;
+        socket.data.chatLocked = chatLocked;
+
         socket.emit("joined", {
           chatId: waId,
           establishmentName: establishment.name,
@@ -325,6 +336,7 @@ function initWebChat(server) {
           chatLocked,
           lastVisitAt: lastVisitAtMs,
           showQrRescanIcon,
+          adminChatOverride,
         });
       } catch (err) {
         console.error("webChat.service: خطأ أثناء الانضمام:", err.message);
@@ -445,6 +457,18 @@ function initWebChat(server) {
       // مالها علاقة بوصول الرسالة نفسها - شوف الـcatch تحت)
       if (typeof ack === "function") ack({ ok: true });
 
+      // 🆕 [فتح المحادثة يدوياً] لو المحادثة أصلاً "مقفولة" (زيارته خلصت)
+      // وصاحب المنشأة فعّل الفتح اليدوي (adminChatOverride) عشان يستقبل
+      // رد العميل على سؤاله - ما لازم نمرر هاي الرسالة لمنطق رحلة البوت
+      // التلقائي (handleIncomingMessage) إطلاقاً. الرسالة أصلاً محفوظة
+      // وبانت للعميل فوق (saveMessage) - تماماً متل رسالة صاحب المنشأة
+      // اليدوية (sendAdminMessage) بس بالاتجاه المعاكس. لو خلّيناها تمر،
+      // ممكن تتفسر غلط كـ"مسح QR/تواصل جديد" أو تتلخبط مع جلسة قديمة
+      // عالقة وتفعّل رحلة تسجيل/نقاط مش مقصودة أصلاً.
+      if (socket.data.chatLocked && socket.data.adminChatOverride) {
+        return;
+      }
+
       try {
         await whatsappService.handleIncomingMessage(fakeMsg);
       } catch (err) {
@@ -501,6 +525,31 @@ async function submitMealPhoto({ chatId, establishmentId, imageUrl, tableNumber 
   await whatsappService.handleIncomingMessage(fakeMsg);
 }
 
+// 🆕 [فتح المحادثة يدوياً] بتتنادى من صفحة "المحادثات" بالداشبورد لما
+// صاحب المنشأة يضغط زر "افتح المحادثة" (open:true) على محادثة مقفولة
+// (زيارة العميل خلصت) - عشان يقدر يبعتله سؤال يدوي (sendAdminMessage) ويسمح
+// له يرد عليه، بدون ما يحتاج العميل يمسح QR من جديد أو يفعّل أي رحلة بوت.
+// بتتخزّن بحساب العميل نفسه (Customer.adminChatOverride) عشان تضل نافذة
+// لحد ما صاحب المنشأة يسكرها يدوياً بنفسه (open:false) - حتى لو العميل
+// عمل ريفرش أو رجع فتح الشات من جهاز/تاب تاني بنفس حسابه.
+async function setManualChatOverride({ waId, open }) {
+  if (!isValidWebChatId(waId)) throw new Error("هاد العميل مش عنده حساب شات ويب");
+
+  const customer = await Customer.findOneAndUpdate({ waId }, { $set: { adminChatOverride: Boolean(open) } }, { new: true });
+  if (!customer) throw new Error("ما فينا نلاقي حساب لهاد العميل");
+
+  const entry = activeChats.get(waId);
+  if (entry) {
+    // العميل متصل حالياً - منحدّث حالة الـsocket المخزّنة (يلي client_message
+    // بيرجع يتأكد منها) ومنبلّغ الفرونت إند لايف يفتح/يسكر صندوق الكتابة
+    // فوراً بدون ما يحتاج ريفرش الصفحة
+    entry.socket.data.adminChatOverride = Boolean(open);
+    entry.socket.emit("admin_chat_override", { open: Boolean(open) });
+  }
+
+  return { waId, adminChatOverride: Boolean(open) };
+}
+
 // 🩹 [إصلاح] بتخزّن رسالة بوت بتاريخ المحادثة بس، بدون أي محاولة إرسال
 // (لا socket ولا Push) - مصمّمة عشان تنستخدم من whatsapp.service.js
 // (دالة sendMessage العامة، شوف الشرح جنبها) لضمان إنه أي رسالة بوت
@@ -554,4 +603,5 @@ module.exports = {
   sendAdminMessage,
   persistBotMessage,
   markMessageNeedsReminder,
+  setManualChatOverride,
 };

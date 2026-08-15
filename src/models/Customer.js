@@ -47,6 +47,17 @@ const customerSchema = new mongoose.Schema(
     },
     // تفضيلات عامة تخص الشخص نفسه (مش مرتبطة بمنشأة محددة)، مثل نوع مفضل من الأكل
     preferences: [{ type: String, trim: true }],
+
+    // 🆕 [فتح المحادثة يدوياً] لما تكون true، بتفتح صندوق الكتابة عند
+    // العميل بشات الويب حتى لو محادثته "مقفولة" أصلاً (زيارته خلصت) - عشان
+    // صاحب المنشأة يقدر يبعتله سؤال يدوي والعميل يقدر يرد عليه. لا علاقة
+    // إلها بمنطق رحلة البوت (BotVisit/session) إطلاقاً - شوف webChat.service.js
+    // (setManualChatOverride) وwhatsapp.service.js (شرط تجاهل handleIncomingMessage
+    // وقت ما تكون مفعّلة). بتضل مفعّلة لحد ما صاحب المنشأة يسكرها يدوياً بنفسه.
+    adminChatOverride: {
+      type: Boolean,
+      default: false,
+    },
   },
   { timestamps: true }
 );

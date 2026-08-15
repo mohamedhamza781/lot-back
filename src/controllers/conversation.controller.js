@@ -62,7 +62,7 @@ const listConversations = asyncHandler(async (req, res) => {
     grouped.map(async (g) => {
       const waId = g._id;
       const [customer, ended] = await Promise.all([
-        Customer.findOne({ waId }).select("name phone avatarUrl"),
+        Customer.findOne({ waId }).select("name phone avatarUrl adminChatOverride"),
         isConversationEnded(waId),
       ]);
 
@@ -75,6 +75,7 @@ const listConversations = asyncHandler(async (req, res) => {
         lastMessagePreview: g.lastMessageText || (g.lastImageUrl ? "📷 صورة" : ""),
         lastMessageFrom: g.lastMessageFrom,
         ended,
+        adminChatOverride: Boolean(customer?.adminChatOverride),
       };
     })
   );
@@ -103,7 +104,7 @@ const getConversation = asyncHandler(async (req, res) => {
   if (messages.length === 0) throw new ApiError(404, "المحادثة غير موجودة");
 
   const [customer, ended] = await Promise.all([
-    Customer.findOne({ waId }).select("name phone avatarUrl"),
+    Customer.findOne({ waId }).select("name phone avatarUrl adminChatOverride"),
     isConversationEnded(waId),
   ]);
 
@@ -111,6 +112,9 @@ const getConversation = asyncHandler(async (req, res) => {
     waId,
     customer: customer ? { id: customer._id, name: customer.name, phone: customer.phone } : null,
     ended,
+    // 🆕 [فتح المحادثة يدوياً] هل صاحب المنشأة فاتح المحادثة يدوياً حالياً
+    // (شوف toggleChatOverride تحت) - عشان الداشبورد يعرض زر "قفل" بدل "افتح"
+    adminChatOverride: Boolean(customer?.adminChatOverride),
     messages: messages.map((m) => ({
       id: m._id,
       from: m.from,
@@ -154,6 +158,27 @@ const sendMessage = asyncHandler(async (req, res) => {
   return ApiResponse(res, 200, { imageUrl }, "تم إرسال الرسالة");
 });
 
+// POST /api/conversations/:waId/chat-override   (body: { open: true/false })
+// بتفتح/تسكر صندوق الكتابة عند العميل يدوياً حتى لو محادثته أصلاً مقفولة
+// (زيارته خلصت) - عشان صاحب المنشأة يقدر يبعت سؤال يدوي (sendMessage فوق)
+// ويسمح للعميل يرد عليه، بدون ما يحتاج يمسح QR أو يفعّل رحلة بوت جديدة.
+const toggleChatOverride = asyncHandler(async (req, res) => {
+  const establishmentId = req.tenantId;
+  if (!establishmentId) throw new ApiError(400, "establishmentId مطلوب");
+
+  const { waId } = req.params;
+  const webChatService = require("../services/webChat.service");
+
+  if (!webChatService.isValidWebChatId(waId)) {
+    throw new ApiError(400, "هاد العميل مش عنده حساب شات ويب");
+  }
+
+  const open = Boolean(req.body.open);
+  const result = await webChatService.setManualChatOverride({ waId, open });
+
+  return ApiResponse(res, 200, result, open ? "تم فتح المحادثة" : "تم قفل المحادثة");
+});
+
 // DELETE /api/conversations/:waId   (بيحذف كل سجل رسائل المحادثة - ما بيمس حساب العميل ولا نقاطه)
 const deleteConversation = asyncHandler(async (req, res) => {
   const establishmentId = req.tenantId;
@@ -166,4 +191,4 @@ const deleteConversation = asyncHandler(async (req, res) => {
   return ApiResponse(res, 200, null, "تم حذف المحادثة");
 });
 
-module.exports = { listConversations, getConversation, sendMessage, deleteConversation };
+module.exports = { listConversations, getConversation, sendMessage, toggleChatOverride, deleteConversation };
