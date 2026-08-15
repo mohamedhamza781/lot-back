@@ -71,6 +71,17 @@ const visitFollowUpSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // 🆕 [تذكير شات الويب] معرّف رسالة البوت الأصلية (WebChatMessage._id)
+    // يلي هاد التذكير عليها - مستخدم بس لعملاء شات الويب (waId بينتهي
+    // بـ@webchat)، عشان وقت الاستحقاق نحط علامة "؟!" تحت هاي الرسالة
+    // بالذات بدل ما نعيد بعت نصها من جديد (شوف processDueFollowUps).
+    // null لعملاء واتساب الحقيقيين دايماً (بيضلوا ياخدوا السلوك القديم:
+    // إعادة إرسال نفس نص الرسالة كتذكير)
+    stallMessageId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "WebChatMessage",
+      default: null,
+    },
 
     // مستخدم بس مع type: "meal_name_ai_fallback" - ربط مباشر بصورة الوجبة
     // يلي المفروض نحلل صورتها لو العميل ما رد باسمها

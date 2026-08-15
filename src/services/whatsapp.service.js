@@ -266,19 +266,26 @@ async function reply(msg, text, { skipHistory = false } = {}) {
       // وراء شاشة تحميل (تسجيل الاسم/الرقم وراء "جاري إنشاء حسابك...")،
       // مش ظاهرة بأي محادثة، فمحاكاة الكتابة هون بس بتطوّل وقت الانتظار
       // بدون أي فايدة - منتخطاها ومنبعت فوراً.
+      let sendResult;
       if (msg._silent) {
-        await msg._sock.sendMessage(jid, { text, skipHistory });
+        sendResult = await msg._sock.sendMessage(jid, { text, skipHistory });
       } else {
         await msg._sock.sendPresenceUpdate("composing", jid).catch(() => {});
         const typingMs = Math.min(2000, 300 + text.length * 12);
         await new Promise((r) => setTimeout(r, typingMs));
         await msg._sock.sendPresenceUpdate("paused", jid).catch(() => {});
-        await msg._sock.sendMessage(jid, { text, skipHistory });
+        sendResult = await msg._sock.sendMessage(jid, { text, skipHistory });
       }
+      console.log(`✅ تم إرسال رد لـ ${jid}`);
+      // 🆕 [تذكير شات الويب] معرّف الرسالة المحفوظة (لو انحفظت - يعني
+      // skipHistory=false) - بيستخدمه scheduleStallReminder لاحقاً عشان
+      // يقدر يحط علامة "؟!" على هاي الرسالة بالذات لو العميل ما رد عليها
+      return sendResult?.id || null;
     } else {
       await enqueueSend(msg._sock, jid, text);
+      console.log(`✅ تم إرسال رد لـ ${jid}`);
+      return null;
     }
-    console.log(`✅ تم إرسال رد لـ ${jid}`);
   } catch (err) {
     console.error(`❌ فشل إرسال رد لـ ${jid}:`, err.message);
     throw err;
@@ -536,13 +543,14 @@ async function handleIncomingMessage(msg) {
         `شكراً لكم 🌹🫡`;
       // 🩹 [إصلاح] skipHistory:true - نفس تفسير رسالة الشكر فوق (جزء من
       // هاندشيك التسجيل الآلي، مطلوب صراحة إنه ما يظهر بالمحادثة إطلاقاً)
-      await reply(msg, phoneConfirmMessageText, { skipHistory: true });
+      const sentId = await reply(msg, phoneConfirmMessageText, { skipHistory: true });
       await followUpService.scheduleStallReminder({
         customerId: null,
         establishmentId: establishment._id,
         waId,
         state: "awaiting_phone_confirm",
         message: phoneConfirmMessageText,
+        webChatMessageId: msg._isWebChat ? sentId : null,
       });
       return;
     }
@@ -703,6 +711,7 @@ async function resolveNewOrReturnVisit({ msg, waId, resolvedPhone, body }) {
     waId,
     state: "awaiting_name",
     message: welcomeMessageText,
+    webChatMessageId: null,
   });
   return true;
 }
@@ -1154,7 +1163,7 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
   // منوقف بس ونستنى جوابه الفعلي، لما يوصل الرحلة بتكمل طبيعي (شوف
   // processDueFollowUps بـ followUp.service.js).
   const mealNameRequestText = followUpService.MESSAGES.meal_name_request({ customerName: customer.name || "" });
-  await reply(msg, mealNameRequestText);
+  const sentId = await reply(msg, mealNameRequestText);
 
   session.state = "awaiting_meal_name";
   session.lastMessageAt = new Date();
@@ -1167,6 +1176,7 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
     state: "awaiting_meal_name",
     message: mealNameRequestText,
     mealPhotoId: mealPhoto._id,
+    webChatMessageId: msg._isWebChat ? sentId : null,
   });
 }
 
@@ -1414,8 +1424,11 @@ async function sendMessage(waId, text, establishmentId) {
     await webAdapter.sendPresenceUpdate("composing").catch(() => {});
     await new Promise((r) => setTimeout(r, Math.min(2000, 300 + text.length * 12)));
     await webAdapter.sendPresenceUpdate("paused").catch(() => {});
-    await webAdapter.sendMessage(waId, { text });
-    return;
+    const sendResult = await webAdapter.sendMessage(waId, { text });
+    // 🆕 [تذكير شات الويب] معرّف الرسالة المحفوظة - بيستخدمه
+    // followUp.service.js لاحقاً عشان يقدر يحط علامة "؟!" على هاي الرسالة
+    // بالذات لو العميل ما رد عليها (شوف scheduleStallReminder)
+    return sendResult?.id || null;
   }
 
   // عميل شات ويب (مش واتساب حقيقي) بس مش متصل حالياً (تاب مسكّر) - منبعتله
@@ -1430,9 +1443,12 @@ async function sendMessage(waId, text, establishmentId) {
     // طلب التقييم/التذكيرات لما توصل والتاب مسكّر (الحالة الشائعة، لأنها
     // بتنبعت بعد تأخير أصلاً).
     const webChatService = require("./webChat.service");
-    await webChatService.persistBotMessage({ waId, establishmentId, text }).catch((err) => {
+    let savedDoc = null;
+    try {
+      savedDoc = await webChatService.persistBotMessage({ waId, establishmentId, text });
+    } catch (err) {
       console.error("whatsapp.service: تعذّر حفظ رسالة البوت بتاريخ شات الويب:", err.message);
-    });
+    }
 
     const pushService = require("./push.service");
     // العنوان قابل للتخصيص من صاحب المنشأة بالداشبورد (صفحة الفروع →
@@ -1463,7 +1479,7 @@ async function sendMessage(waId, text, establishmentId) {
     }).catch((err) => {
       console.error("whatsapp.service: تعذّر إرسال إشعار Push (الرسالة محفوظة بالتاريخ رغم هيك):", err.message);
     });
-    return;
+    return savedDoc?._id ? String(savedDoc._id) : null;
   }
 
   const key = connKey(establishmentId);

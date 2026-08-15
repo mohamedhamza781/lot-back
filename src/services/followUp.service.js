@@ -308,7 +308,7 @@ async function finalizeVisit({ customerId, establishmentId, waId }) {
 // "repeatCount" بيعد كم مرة تكرر هاد التذكير لحد هلق - عشان نوقف نهائياً
 // بعد MAX_STALL_REPEATS مرة ولا نضل نزعج نفس الرقم للأبد لو ما رد خالص
 // (نفس نمط السلوك يلي واتساب بيشوفه سبام/إزعاج ويقيّد الحساب على أساسه)
-async function scheduleStallReminder({ customerId, establishmentId, waId, state, message, repeatCount = 0, mealPhotoId = null }) {
+async function scheduleStallReminder({ customerId, establishmentId, waId, state, message, repeatCount = 0, mealPhotoId = null, webChatMessageId = null }) {
   if (repeatCount >= MAX_STALL_REPEATS) return; // بلّشنا نكفي - ما منزعجه أكتر
 
   const { VisitFollowUp } = require("../models");
@@ -327,6 +327,10 @@ async function scheduleStallReminder({ customerId, establishmentId, waId, state,
     stallState: state,
     stallMessage: message,
     stallRepeatCount: repeatCount,
+    // 🆕 [تذكير شات الويب] معرّف رسالة WebChatMessage الأصلية - null
+    // لعملاء واتساب الحقيقيين دايماً (بيضلوا ياخدوا السلوك القديم: إعادة
+    // إرسال نفس نص الرسالة) - شوف processDueFollowUps تحت
+    stallMessageId: webChatMessageId || null,
     // مستخدمة بس لما stallState يكون "awaiting_meal_name" - عشان لو العميل
     // ما رد بعد كل التذكيرات، منوقف عندها ونستنى جوابه بدل ما ننتقل لطلب
     // التقييم بدونه (شوف processDueFollowUps تحت)
@@ -462,37 +466,54 @@ async function processDueFollowUps() {
         // MAX_STALL_REPEATS مرة (مش للأبد - حماية من سلوك يشبه السبام)
         const session = await WhatsAppSession.findOne({ waId: followUp.waId });
         if (session && session.state === followUp.stallState && followUp.stallMessage) {
-          const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
-          if (nextRepeatCount >= MAX_STALL_REPEATS) {
-            // 🩹 [إصلاح] وصلنا أقصى عدد تذكيرات وما رد - منوقف بس (بدون
-            // تذكير جديد) ومنسيب الجلسة زي ما هي، بدل ما نصفّرها لـidle
-            // فوراً. هيك بالنسبة لكل حالات awaiting_* (مش بس الثلاث
-            // القدامى: awaiting_meal_name/awaiting_photo/awaiting_visit_end) -
-            // لو العميل رجع ورد بعد فترة (حتى لو بعد ساعات، طالما لسا
-            // ضمن نافذة الزيارة 12 ساعة أو قبل ما تنطبق حماية الجلسة
-            // العالقة SESSION_STALE_MS الـ24 ساعة بـwhatsapp.service.js)،
-            // البوت لازم يتفاعل معها طبيعي ويكمّل من نفس الخطوة، مش
-            // يتجاهلها أو يفسّرها غلط.
-            // ⚠️ قبل هيك كنا بنصفّر awaiting_name/awaiting_phone_confirm/
-            // awaiting_rating لـidle هون فوراً (بعد ~15-20 دقيقة بس حسب
-            // مدة التذكير)، وهاد كان يكسر بالضبط هالسيناريو: عميل تأخر
-            // بالرد بس رجع وردّ قبل ما تخلص الـ12 ساعة - كانت جلسته
-            // تنصفّر تلقائياً قبل ما يوصل رده أصلاً. الحماية من الجلسات
-            // العالقة للأبد موجودة أصلاً بشكل عام بـSESSION_STALE_MS
-            // (24 ساعة من lastMessageAt) بـwhatsapp.service.js، فما في
-            // داعي لتصفير إضافي هون.
-            console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لـ${followUp.stallState} وما رد، واقفين بانتظار جوابه`);
-          } else {
-            await sendMessageFn(followUp.waId, followUp.stallMessage, followUp.establishmentId);
-            await scheduleStallReminder({
-              customerId: followUp.customerId,
-              establishmentId: followUp.establishmentId,
+          // 🆕 [تذكير شات الويب] عميل شات ويب وعنا معرّف رسالة أصلية
+          // نربط عليها العلامة (stallMessageId - شوف scheduleStallReminder
+          // وreply()/sendMessage() بwhatsapp.service.js) - هون منحط علامة
+          // "؟!" دائمة على الرسالة الأصلية بدل ما نعيد بعت نصها، ومنوقف
+          // بدون أي تذكير تاني (مرة وحدة بس، مش MAX_STALL_REPEATS مرة زي
+          // واتساب). لو ما عنا معرّف رسالة (حالات هاندشيك التسجيل المخفية
+          // skipHistory:true، ما إلها بابل تتحط عليها علامة أصلاً)، بيضل
+          // السلوك القديم (إعادة إرسال النص) كخيار احتياطي.
+          if (followUp.waId.endsWith("@webchat") && followUp.stallMessageId) {
+            const webChatService = require("./webChat.service");
+            await webChatService.markMessageNeedsReminder({
               waId: followUp.waId,
-              state: followUp.stallState,
-              message: followUp.stallMessage,
-              repeatCount: nextRepeatCount,
-              mealPhotoId: followUp.mealPhotoId,
+              messageId: followUp.stallMessageId,
             });
+            console.log(`followUp.service: ${followUp.waId} - تعليم رسالة شات ويب بعلامة تذكير (بدون إعادة إرسال)`);
+          } else {
+            const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
+            if (nextRepeatCount >= MAX_STALL_REPEATS) {
+              // 🩹 [إصلاح] وصلنا أقصى عدد تذكيرات وما رد - منوقف بس (بدون
+              // تذكير جديد) ومنسيب الجلسة زي ما هي، بدل ما نصفّرها لـidle
+              // فوراً. هيك بالنسبة لكل حالات awaiting_* (مش بس الثلاث
+              // القدامى: awaiting_meal_name/awaiting_photo/awaiting_visit_end) -
+              // لو العميل رجع ورد بعد فترة (حتى لو بعد ساعات، طالما لسا
+              // ضمن نافذة الزيارة 12 ساعة أو قبل ما تنطبق حماية الجلسة
+              // العالقة SESSION_STALE_MS الـ24 ساعة بـwhatsapp.service.js)،
+              // البوت لازم يتفاعل معها طبيعي ويكمّل من نفس الخطوة، مش
+              // يتجاهلها أو يفسّرها غلط.
+              // ⚠️ قبل هيك كنا بنصفّر awaiting_name/awaiting_phone_confirm/
+              // awaiting_rating لـidle هون فوراً (بعد ~15-20 دقيقة بس حسب
+              // مدة التذكير)، وهاد كان يكسر بالضبط هالسيناريو: عميل تأخر
+              // بالرد بس رجع وردّ قبل ما تخلص الـ12 ساعة - كانت جلسته
+              // تنصفّر تلقائياً قبل ما يوصل رده أصلاً. الحماية من الجلسات
+              // العالقة للأبد موجودة أصلاً بشكل عام بـSESSION_STALE_MS
+              // (24 ساعة من lastMessageAt) بـwhatsapp.service.js، فما في
+              // داعي لتصفير إضافي هون.
+              console.log(`followUp.service: ${followUp.waId} - وصل أقصى تذكيرات لـ${followUp.stallState} وما رد، واقفين بانتظار جوابه`);
+            } else {
+              await sendMessageFn(followUp.waId, followUp.stallMessage, followUp.establishmentId);
+              await scheduleStallReminder({
+                customerId: followUp.customerId,
+                establishmentId: followUp.establishmentId,
+                waId: followUp.waId,
+                state: followUp.stallState,
+                message: followUp.stallMessage,
+                repeatCount: nextRepeatCount,
+                mealPhotoId: followUp.mealPhotoId,
+              });
+            }
           }
         }
         await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
@@ -524,7 +545,7 @@ async function processDueFollowUps() {
         estName: establishment?.name || "",
       });
 
-      await sendMessageFn(followUp.waId, text, followUp.establishmentId);
+      const sentId = await sendMessageFn(followUp.waId, text, followUp.establishmentId);
 
       await WhatsAppSession.findOneAndUpdate(
         { waId: followUp.waId },
@@ -549,6 +570,7 @@ async function processDueFollowUps() {
         waId: followUp.waId,
         state: STATE_BY_TYPE[followUp.type],
         message: text,
+        webChatMessageId: followUp.waId.endsWith("@webchat") ? sentId : null,
       });
 
       // منستخدم updateOne المباشر (مش followUp.save()) عشان نتفادى إعادة

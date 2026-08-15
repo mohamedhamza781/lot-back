@@ -41,10 +41,13 @@ const SILENT_TRIGGER_TEXT = "•";
 
 async function saveMessage({ waId, establishmentId, from, text, clientMsgId, imageUrl, hidden }) {
   // [Change 5] نسمح بحفظ رسائل الصور (imageUrl موجود حتى لو text فاضي)
-  if ((!text || text === SILENT_TRIGGER_TEXT) && !imageUrl) return;
-  if (text === SILENT_TRIGGER_TEXT) return;
+  if ((!text || text === SILENT_TRIGGER_TEXT) && !imageUrl) return null;
+  if (text === SILENT_TRIGGER_TEXT) return null;
   try {
-    await WebChatMessage.create({
+    // 🆕 [تذكير شات الويب] رجّعنا الدوكيومنت المحفوظ (بدل ما نرجع شي) عشان
+    // نقدر نربط تذكير "لسا ما جاوبت" لاحقاً بمعرّف هاي الرسالة بالذات
+    // (شوف buildAdapter.sendMessage تحت وscheduleStallReminder)
+    return await WebChatMessage.create({
       waId,
       establishmentId: establishmentId || null,
       from,
@@ -60,6 +63,7 @@ async function saveMessage({ waId, establishmentId, from, text, clientMsgId, ima
     if (err.code !== 11000) {
       console.error("webChat.service: تعذّر حفظ رسالة بالتاريخ:", err.message);
     }
+    return null;
   }
 }
 
@@ -103,11 +107,16 @@ function buildAdapter(waId, establishmentId) {
     // بالمحادثة إطلاقاً، لا هلق ولا بعد ريفرش.
     sendMessage: async (jid, { text, skipHistory }) => {
       const entry = activeChats.get(waId);
+      let savedDoc = null;
       if (!skipHistory) {
-        await saveMessage({ waId, establishmentId: establishmentId || entry?.establishmentId, from: "bot", text });
+        savedDoc = await saveMessage({ waId, establishmentId: establishmentId || entry?.establishmentId, from: "bot", text });
       }
-      if (!entry) return; // العميل مسكّر التاب حالياً - ما في حد يوصله (Push لاحقاً بيحل هاي)
-      entry.socket.emit("bot_message", { text, at: new Date().toISOString() });
+      if (entry) {
+        entry.socket.emit("bot_message", { text, at: new Date().toISOString() });
+      }
+      // 🆕 [تذكير شات الويب] منرجع معرّف الرسالة المحفوظة (لو انحفظت فعلاً)
+      // عشان whatsapp.service.js/scheduleStallReminder يقدر يربطها لاحقاً
+      return { id: savedDoc?._id ? String(savedDoc._id) : null };
     },
     sendPresenceUpdate: async (status) => {
       const entry = activeChats.get(waId);
@@ -311,7 +320,7 @@ function initWebChat(server) {
           establishmentLogo: establishment.logoUrl,
           menuPrimaryColor: establishment.menuPrimaryColor,
           // [Change 5] نضيف imageUrl للتاريخ عشان صور الوجبات تظهر بعد الريفرش
-          history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, imageUrl: m.imageUrl || null, at: m.at })),
+          history: history.map((m) => ({ id: m._id.toString(), from: m.from, text: m.text, imageUrl: m.imageUrl || null, at: m.at, needsReminder: Boolean(m.needsReminder) })),
           customerExists,
           chatLocked,
           lastVisitAt: lastVisitAtMs,
@@ -493,8 +502,45 @@ async function submitMealPhoto({ chatId, establishmentId, imageUrl, tableNumber 
 // كإشعار Push بس تضيع نهائياً من تاريخ المحادثة - فلما العميل يرجع يفتح
 // الشات (نفس الجهاز أو جهاز تاني بنفس الحساب)، ما كان يشوفها إطلاقاً.
 async function persistBotMessage({ waId, establishmentId, text }) {
-  if (!text || !text.trim()) return;
-  await saveMessage({ waId, establishmentId: establishmentId || null, from: "bot", text: text.trim() });
+  if (!text || !text.trim()) return null;
+  return await saveMessage({ waId, establishmentId: establishmentId || null, from: "bot", text: text.trim() });
 }
 
-module.exports = { initWebChat, submitMealPhoto, isValidWebChatId, sendAdminMessage, persistBotMessage };
+// 🆕 [تذكير شات الويب] بتتنادى من followUp.service.js/processDueFollowUps
+// وقت استحقاق تذكير "لسا ما جاوبت" لعميل شات ويب - بدل ما نعيد بعت نص
+// الرسالة الأصلية من جديد (إزعاج/تكرار)، منحط علامة "؟!" دائمة (سجل
+// تاريخي إنه انذكر - ما بتنمسح حتى لو رد لاحقاً) على الرسالة الأصلية
+// نفسها بقاعدة البيانات. شغّالة بغض النظر عن كون العميل متصل حالياً أو
+// لأ (خلاف الأدابتر buildAdapter فوق يلي بس بيشتغل مع اتصال حي) - أغلب
+// التذكيرات أصلاً بتستحق بعد ما يكون التاب مسكّر، فلازم تنحفظ بقاعدة
+// البيانات دايماً وتظهر لاحقاً بعد أي ريفرش، مش بس تنبث لايف. لو صدفة
+// كان متصل حالياً وقت الاستحقاق، منبثها كمان لايف عشان تظهر فوراً بدون
+// ما يحتاج ريفرش.
+async function markMessageNeedsReminder({ waId, messageId }) {
+  if (!messageId) return false;
+  try {
+    const updated = await WebChatMessage.findOneAndUpdate(
+      { _id: messageId, waId },
+      { $set: { needsReminder: true } },
+      { new: true }
+    );
+    if (!updated) return false;
+    const entry = activeChats.get(waId);
+    if (entry) {
+      entry.socket.emit("message_reminder", { messageId: String(messageId) });
+    }
+    return true;
+  } catch (err) {
+    console.error("webChat.service: تعذّر تعليم رسالة بعلامة التذكير:", err.message);
+    return false;
+  }
+}
+
+module.exports = {
+  initWebChat,
+  submitMealPhoto,
+  isValidWebChatId,
+  sendAdminMessage,
+  persistBotMessage,
+  markMessageNeedsReminder,
+};

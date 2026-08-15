@@ -35,6 +35,12 @@ const webChatMessageSchema = new mongoose.Schema(
     // [Change 5] رابط الصورة لو الرسالة صورة وجبة (مش نص) - بيتحفظ عند رفع
     // الصورة عبر REST (/photo endpoint) عشان تظهر بالتاريخ بعد ريفرش الصفحة
     imageUrl: { type: String, default: null },
+    // 🆕 [تذكير شات الويب] بدل ما نعيد إرسال رسالة البوت نفسها كتذكير
+    // (كإزعاج/تكرار)، منحط علامة "؟!" تحت هاي الرسالة بالذات (لو العميل
+    // ضل واقف بدون رد عليها لمدة "مدة تذكير البوت" - شوف
+    // followUp.service.js/processDueFollowUps). علامة دائمة (سجل تاريخي
+    // إنه انذكر) - ما بتنمسح حتى لو رد لاحقاً.
+    needsReminder: { type: Boolean, default: false },
   },
   { timestamps: true }
 );
