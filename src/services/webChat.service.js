@@ -332,7 +332,7 @@ function initWebChat(server) {
       }
     });
 
-    socket.on("client_message", async ({ text, silent, hideBubble, geo, viaQr, clientMsgId } = {}, ack) => {
+    socket.on("client_message", async ({ text, silent, hideBubble, geo, viaQr, clientMsgId, visitCheck } = {}, ack) => {
       const waId = socket.data.waId;
       if (!waId || !text || !text.trim()) {
         if (typeof ack === "function") ack({ ok: false });
@@ -411,6 +411,17 @@ function initWebChat(server) {
         // زيارة متكررة عبر الماسح جوا الشات كانت بترفض دايماً وتظهر رسالة
         // "انتهت الزيارة السابقة" حتى لو العميل مسح QR صح تواً.
         _viaQrRescan: viaQr === true,
+        // 🩹 [إصلاح] علامة "فحص زيارة تقني" - بتوصل مع رسالة "•" الصامتة يلي
+        // الفرونت إند بيبعتها لوحده لما عميل قديم (chatId موجود) يفتح
+        // الشات (شوف visitTriggerSentRef بـWebChat.jsx)، مش رسالة كتبها
+        // الزبون فعلياً. قبل هالإصلاح كانت هاي الرسالة بتنبلع داخل أي خطوة
+        // الزبون واقف فيها هلق (awaiting_meal_name، awaiting_photo...)
+        // وتتفسر غلط كـ"رد فعلي" (مثلاً بتفعّل رسالة "ممكن تكتبلنا اسم
+        // الأكلة؟" رغم إنه الزبون ما كتب شي - بس فتح/رجّع فتح التاب). هلق
+        // بنميّزها بهاي العلامة، ومنتجاهلها بالكامل بـhandleIncomingMessage
+        // لو الزبون أصلاً بمنتصف خطوة (session.state !== "idle") - وبس لو
+        // كان idle فعلاً منخليها تكمل مسارها الطبيعي (فحص زيارة جديدة/راجعة).
+        _visitCheck: Boolean(visitCheck),
         _geo: socket.data.geo || null,
         _referralCode: socket.data.referralCode || null,
         _defaultEstablishmentId: socket.data.establishmentId,

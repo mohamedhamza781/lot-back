@@ -466,6 +466,18 @@ async function handleIncomingMessage(msg) {
     return;
   }
 
+  // 🩹 [إصلاح] "فحص زيارة تقني" (msg._visitCheck، شوف webChat.service.js) -
+  // رسالة صامتة بيبعتها الفرونت إند تلقائياً لوحده لما عميل قديم يفتح
+  // الشات، مش رد فعلي كتبه الزبون. لو الزبون أصلاً بمنتصف خطوة (مستني يرد
+  // على سؤال - أي حالة awaiting_* غير idle)، لازم نتجاهلها بالكامل هون
+  // وما نخليها توصل لمعالج الخطوة الحالية (كانت قبل هيك بتتفسر غلط كجواب
+  // فعلي، مثلاً بتفعّل رسالة تصحيح "ممكن تكتبلنا اسم الأكلة؟" رغم إنه
+  // الزبون ما كتب شي). لو كانت الجلسة idle فعلاً (أو ما في جلسة أصلاً)،
+  // منخليها تكمل مسارها الطبيعي تحت (فحص زيارة جديدة/راجعة).
+  if (msg._visitCheck && session && session.state !== "idle") {
+    return;
+  }
+
   // 0) مستنيين تأكيد رقم الواتساب يدوياً (النظام ما قدر يحله تلقائياً)
   if (session && session.state === "awaiting_phone_confirm" && session.establishmentId) {
     const confirmedPhone = looksLikePhoneNumber(body);
