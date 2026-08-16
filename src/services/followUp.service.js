@@ -64,14 +64,14 @@ async function getStallReminderDelayMs(establishmentId) {
   return DEFAULT_STALL_REMINDER_MINUTES * 60 * 1000;
 }
 
-// ✅ [تحديث] بلا أي تذكير إطلاقاً - أي رسالة بتنبعت مرة وحدة بس (سواء
-// طلب الصورة أو أي سؤال awaiting_* تاني)، وبعدها منوقف تماماً ومنستنى
-// جواب العميل الفعلي بدون ما نبعتله أي تذكير إضافي، لا رسالة كاملة معادة
-// ولا حتى علامة "؟!" قصيرة. (كانت قبل هيك MAX_STALL_REPEATS = 1 يعني
-// تذكير خفيف وحيد بعد المهلة - هلق صفر تماماً بطلب صريح: "ما بدي تتكرر،
-// بس ترسل مرة وحدة وتستنى رد الزبون فقط"، وهاد ينطبق على واتساب وشات
-// الويب مع بعض لأنهم عم يمرّوا بنفس الدالة تحت)
-const MAX_STALL_REPEATS = 0;
+// ✅ [تحديث] بلا أي تذكير لواتساب الحقيقي إطلاقاً (بطلب صريح سابق: "ما بدي
+// تتكرر، بس ترسل مرة وحدة وتستنى رد الزبون فقط"). 🆕 [تحديث لاحق] شات
+// الويب بس رجعله تذكير - رسالة "؟!" مستقلة وحيدة (STALL_REMINDER_TEXT
+// تحت) بعد ما يقف بمنتصف أي سؤال (awaiting_*) بدون رد، وبعدها بيوقف
+// نهائياً (مرة وحدة بس، مش تكرار). واتساب الحقيقي ضل زي ما هو بدون أي
+// تذكير - شوف isWebChatWaId جنب scheduleStallReminder تحت.
+const WHATSAPP_MAX_STALL_REPEATS = 0;
+const WEBCHAT_MAX_STALL_REPEATS = 1;
 
 const CHECK_INTERVAL_MS = 60 * 1000; // دقيقة (رجّعت من قيمة التجربة 5 ثواني)
 
@@ -310,10 +310,14 @@ async function finalizeVisit({ customerId, establishmentId, waId }) {
 // "state" هون هو حالة الجلسة (awaiting_name، awaيting_photo...) عشان نعرف
 // وقت التنفيذ شو بالضبط لازم نذكّره فيه.
 // "repeatCount" بيعد كم مرة تكرر هاد التذكير لحد هلق - عشان نوقف نهائياً
-// بعد MAX_STALL_REPEATS مرة ولا نضل نزعج نفس الرقم للأبد لو ما رد خالص
-// (نفس نمط السلوك يلي واتساب بيشوفه سبام/إزعاج ويقيّد الحساب على أساسه)
+// بعد الحد الأقصى المسموح لكل قناة ولا نضل نزعج نفس الرقم للأبد لو ما رد
+// خالص (نفس نمط السلوك يلي واتساب بيشوفه سبام/إزعاج ويقيّد الحساب على أساسه)
 async function scheduleStallReminder({ customerId, establishmentId, waId, state, message, repeatCount = 0, mealPhotoId = null, webChatMessageId = null }) {
-  if (repeatCount >= MAX_STALL_REPEATS) return; // بلّشنا نكفي - ما منزعجه أكتر
+  // 🆕 شات الويب (@webchat) بس بياخد تذكير - واتساب الحقيقي ضل معطّل
+  // تماماً (WHATSAPP_MAX_STALL_REPEATS=0 يعني أي repeatCount، حتى 0
+  // الافتراضية، بترجع فوراً بدون ما تجدول شي)
+  const maxRepeats = waId.endsWith("@webchat") ? WEBCHAT_MAX_STALL_REPEATS : WHATSAPP_MAX_STALL_REPEATS;
+  if (repeatCount >= maxRepeats) return; // بلّشنا نكفي - ما منزعجه أكتر
 
   const { VisitFollowUp } = require("../models");
   // منشيل أي تذكير معلّق سابق لنفس الرقم قبل ما نجدول واحد جديد - عشان ما
@@ -470,54 +474,38 @@ async function processDueFollowUps() {
       }
 
       if (followUp.type === "stall_reminder") {
-        // منبعت نفس رسالة البوت الأصلية بالحرف (تذكير) بس لو العميل لسا
-        // فعلياً واقف بنفس السؤال (ما رد ولا تغيّرت حالة جلسته من وقت ما
-        // جدولنا التذكير) - وبعدها منجدول تذكير تاني بعد دقيقة، لحد أقصى
-        // MAX_STALL_REPEATS مرة (مش للأبد - حماية من سلوك يشبه السبام)
+        // منبعت رسالة تذكير قصيرة مستقلة (STALL_REMINDER_TEXT = "؟!") لو
+        // العميل لسا فعلياً واقف بنفس السؤال (ما رد ولا تغيّرت حالة جلسته
+        // من وقت ما جدولنا التذكير) - مرة وحدة بس وبعدها منوقف نهائياً
+        // (WEBCHAT_MAX_STALL_REPEATS = 1). 🆕 [تحديث] هلق بنبعتها كرسالة
+        // بابل حقيقية مستقلة بالمحادثة (بدل ما نكتفي بعلامة على الرسالة
+        // الأصلية زي قبل) - عشان تلفت نظر العميل فعلياً إنه في سؤال لسا
+        // مستنيين رده عليه، بالظبط متل ما تصير بواتساب الحقيقي. بتوصل
+        // إشعار Push كمان لو العميل مسكّر التاب (شوف sendMessageFn تحت).
+        // ⚠️ عملياً هون بتوصل بس متابعات شات الويب (@webchat) - واتساب
+        // الحقيقي أصلاً ما بينجدوله تذكير من الأساس (WHATSAPP_MAX_STALL_REPEATS=0
+        // بـscheduleStallReminder فوق)، فما في داعي نميّز بينهم هون.
         const session = await WhatsAppSession.findOne({ waId: followUp.waId });
         if (session && session.state === followUp.stallState && followUp.stallMessage) {
-          // 🆕 [تذكير شات الويب] عميل شات ويب وعنا معرّف رسالة أصلية
-          // نربط عليها العلامة (stallMessageId - شوف scheduleStallReminder
-          // وreply()/sendMessage() بwhatsapp.service.js) - هون منحط علامة
-          // "؟!" دائمة على الرسالة الأصلية بدل ما نعيد بعت نصها، ومنوقف
-          // بدون أي تذكير تاني (مرة وحدة بس، مش MAX_STALL_REPEATS مرة زي
-          // واتساب). لو ما عنا معرّف رسالة (حالات هاندشيك التسجيل المخفية
-          // skipHistory:true، ما إلها بابل تتحط عليها علامة أصلاً)، بيضل
-          // السلوك القديم (إعادة إرسال النص) كخيار احتياطي.
-          if (followUp.waId.endsWith("@webchat") && followUp.stallMessageId) {
-            const webChatService = require("./webChat.service");
-            await webChatService.markMessageNeedsReminder({
+          const isWebChat = followUp.waId.endsWith("@webchat");
+          const maxRepeats = isWebChat ? WEBCHAT_MAX_STALL_REPEATS : WHATSAPP_MAX_STALL_REPEATS;
+          const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
+
+          await sendMessageFn(followUp.waId, STALL_REMINDER_TEXT, followUp.establishmentId);
+          console.log(`followUp.service: ${followUp.waId} - بعتنا تذكير وحيد لـ${followUp.stallState}، واقفين بانتظار جوابه (بدون تذكير إضافي)`);
+
+          if (nextRepeatCount < maxRepeats) {
+            // احتياطي فقط لو رفعنا الحد الأقصى مستقبلاً لأكتر من 1 -
+            // بيرجع يجدول تذكير إضافي بنفس المنطق
+            await scheduleStallReminder({
+              customerId: followUp.customerId,
+              establishmentId: followUp.establishmentId,
               waId: followUp.waId,
-              messageId: followUp.stallMessageId,
+              state: followUp.stallState,
+              message: followUp.stallMessage,
+              repeatCount: nextRepeatCount,
+              mealPhotoId: followUp.mealPhotoId,
             });
-            console.log(`followUp.service: ${followUp.waId} - تعليم رسالة شات ويب بعلامة تذكير (بدون إعادة إرسال)`);
-          } else {
-            // ✅ [تحديث] تذكير واحد بس (MAX_STALL_REPEATS = 1) - نفس مبدأ
-            // شات الويب بالظبط: منبعت رسالة تذكير قصيرة مستقلة
-            // (STALL_REMINDER_TEXT) بدل ما نعيد بعت followUp.stallMessage
-            // الكامل من جديد، وبعدها منوقف نهائياً بدون ما نجدول أي تذكير
-            // تاني - منسيب الجلسة زي ما هي (awaiting_*) ومنستنى جواب
-            // العميل، بدل ما نصفّرها لـidle. لو العميل رجع ورد بعد فترة
-            // (حتى لو بعد ساعات، طالما لسا ضمن نافذة الزيارة 12 ساعة أو
-            // قبل ما تنطبق حماية الجلسة العالقة SESSION_STALE_MS الـ24
-            // ساعة بـwhatsapp.service.js)، البوت لازم يتفاعل معها طبيعي
-            // ويكمّل من نفس الخطوة، مش يتجاهلها أو يفسّرها غلط.
-            const nextRepeatCount = (followUp.stallRepeatCount || 0) + 1;
-            await sendMessageFn(followUp.waId, STALL_REMINDER_TEXT, followUp.establishmentId);
-            console.log(`followUp.service: ${followUp.waId} - بعتنا تذكير وحيد لـ${followUp.stallState}، واقفين بانتظار جوابه (بدون تذكير إضافي)`);
-            if (nextRepeatCount < MAX_STALL_REPEATS) {
-              // احتياطي فقط لو المنشأة رفعت MAX_STALL_REPEATS مستقبلاً لأكتر
-              // من 1 - بيرجع يجدول تذكير إضافي بنفس المنطق القديم
-              await scheduleStallReminder({
-                customerId: followUp.customerId,
-                establishmentId: followUp.establishmentId,
-                waId: followUp.waId,
-                state: followUp.stallState,
-                message: followUp.stallMessage,
-                repeatCount: nextRepeatCount,
-                mealPhotoId: followUp.mealPhotoId,
-              });
-            }
           }
         }
         await VisitFollowUp.updateOne({ _id: followUp._id }, { $set: { status: "sent", sentAt: new Date() } });
