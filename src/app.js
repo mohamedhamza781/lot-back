@@ -36,12 +36,27 @@ app.use(
 // حجم البيانات المنقولة كثير خصوصاً لردود JSON الكبيرة (قوائم عملاء، منيو
 // كامل...)، وبالتالي تحميل أسرع للموقع/الداشبورد خصوصاً على نت بطيء
 app.use(compression());
+// بيقبل أكتر من origin مفصولين بفاصلة بمتغيّر CLIENT_ORIGIN (مثلاً:
+// "https://kajops.com,https://www.kajops.com") - مفيد لدعم النسخة بـ www
+// وبدونها مع بعض بدون الحاجة لـ redirect على مستوى DNS.
+const allowedOrigins = (process.env.CLIENT_ORIGIN || "*")
+  .split(",")
+  .map((o) => o.trim());
+
 app.use(
   cors({
-    origin: process.env.CLIENT_ORIGIN || "*",
+    origin: (origin, callback) => {
+      // بدون origin (Postman، سيرفر لسيرفر...) أو "*" مسموح بالكامل
+      if (!origin || allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error("Not allowed by CORS"));
+      }
+    },
     credentials: true,
   })
 );
+
 app.use(express.json());
 app.use(morgan(process.env.NODE_ENV === "production" ? "combined" : "dev"));
 
