@@ -2,8 +2,12 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { Establishment, PointsRule } = require("../models");
+const { isReservedSlug } = require("../utils/reservedSlugs");
 
 // بيولّد slug من الاسم (عربي أو إنجليزي)، وبيضمن إنه فريد بإضافة رقم إذا لزم
+// - وكمان مش كلمة محجوزة (شوف reservedSlugs.js) لأنه صرنا نستخدم
+// kajo.app/:slug مباشرة كرابط عام للمنشأة، فأي تطابق مع مسار ثابت
+// بالفرونت اند (زي /login أو /admin) رح يكسر التنقل
 async function generateUniqueSlug(name) {
   const base =
     name
@@ -16,7 +20,7 @@ async function generateUniqueSlug(name) {
 
   let slug = base;
   let counter = 1;
-  while (await Establishment.exists({ slug })) {
+  while ((await Establishment.exists({ slug })) || isReservedSlug(slug)) {
     counter += 1;
     slug = `${base}-${counter}`;
   }
@@ -33,6 +37,8 @@ const createEstablishment = asyncHandler(async (req, res) => {
 
   if (!slug) {
     slug = await generateUniqueSlug(name);
+  } else if (isReservedSlug(slug)) {
+    throw new ApiError(400, `الـ slug "${slug}" محجوز ومش متاح، اختار غيره`);
   }
 
   const establishment = await Establishment.create({
