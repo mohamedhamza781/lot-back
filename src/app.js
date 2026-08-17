@@ -56,7 +56,7 @@ app.use(morgan(process.env.NODE_ENV === "production" ? "combined" : "dev"));
 // حساسة (URI، أسماء سيرفرات...) بالرد.
 const mongoose = require("mongoose");
 app.get("/health", (req, res) => {
-  const cloudinaryService = require("./services/cloudinary.service");
+  const cloudflareR2Service = require("./services/cloudflareR2.service");
   const pushService = require("./services/push.service");
   const dbState = mongoose.connection.readyState;
   const dbOk = dbState === 1;
@@ -64,7 +64,7 @@ app.get("/health", (req, res) => {
     status: dbOk ? "ok" : "degraded",
     database: dbOk ? "connected" : "unavailable",
     integrations: {
-      cloudinary: cloudinaryService.isConfigured(),
+      cloudflareR2: cloudflareR2Service.isConfigured(),
       redisCache: Boolean(process.env.REDIS_URL),
       pushNotifications: pushService.ensureConfigured(),
     },

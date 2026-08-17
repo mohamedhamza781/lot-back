@@ -4,19 +4,19 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { WebChatMessage, Customer, BotVisit, Establishment } = require("../models");
-const cloudinaryService = require("../services/cloudinary.service");
+const cloudflareR2Service = require("../services/cloudflareR2.service");
 
 // نفس منطق resolveUploadedImageUrl بـwebChat.controller.js: برفع الصورة
-// المحلية (بعد ما multer حفظها وimageOptimize ضغطها) على Cloudinary لو
+// المحلية (بعد ما multer حفظها وimageOptimize ضغطها) على Cloudflare R2 لو
 // مضبوط، وبيرجع الرابط النهائي - غير هيك بيرجع المسار المحلي زي ما هو
 async function resolveUploadedImageUrl(file, localUrlPath) {
-  if (cloudinaryService.isConfigured()) {
+  if (cloudflareR2Service.isConfigured()) {
     try {
-      const cloudUrl = await cloudinaryService.uploadImage(file.path, "lotality/webchat");
+      const cloudUrl = await cloudflareR2Service.uploadImage(file.path, "lotality/webchat");
       fs.unlink(file.path).catch(() => {});
       return cloudUrl;
     } catch (err) {
-      console.error("conversation.controller: فشل الرفع على Cloudinary، رح نستخدم التخزين المحلي:", err.message);
+      console.error("conversation.controller: فشل الرفع على Cloudflare R2، رح نستخدم التخزين المحلي:", err.message);
     }
   }
   return localUrlPath;

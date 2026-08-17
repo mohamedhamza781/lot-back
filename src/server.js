@@ -24,12 +24,12 @@ async function start() {
   });
 
   // تقرير سريع بالتيرمنال عن حالة كل تكامل اختياري (شغّال أو لأ) - عشان
-  // تتأكد فوراً وقت التشغيل إنه Cloudinary/Redis/Push فعلاً مربوطين صح،
+  // تتأكد فوراً وقت التشغيل إنه Cloudflare R2/Redis/Push فعلاً مربوطين صح،
   // بدل ما تكتشف بس لما تجرب رفع صورة أو تفتح المنيو
-  const cloudinaryService = require("./services/cloudinary.service");
+  const cloudflareR2Service = require("./services/cloudflareR2.service");
   const pushService = require("./services/push.service");
   console.log("—".repeat(40));
-  console.log(`☁️  Cloudinary: ${cloudinaryService.isConfigured() ? "✅ متصل" : "⭕ مش مفعّل (تخزين محلي)"}`);
+  console.log(`☁️  Cloudflare R2: ${cloudflareR2Service.isConfigured() ? "✅ متصل" : "⭕ مش مفعّل (تخزين محلي)"}`);
   console.log(`⚡ Redis Cache: ${process.env.REDIS_URL ? "✅ متصل" : "⭕ مش مفعّل"}`);
   console.log(`🔔 Push (VAPID): ${pushService.ensureConfigured() ? "✅ متصل" : "⭕ مش مفعّل"}`);
   console.log("—".repeat(40));
