@@ -179,6 +179,27 @@ const toggleChatOverride = asyncHandler(async (req, res) => {
   return ApiResponse(res, 200, result, open ? "تم فتح المحادثة" : "تم قفل المحادثة");
 });
 
+// POST /api/conversations/:waId/manual-visit
+// 🆕 [مسح QR يدوي] بديل لصاحب المنشأة لما عميل معيّن ما قدر يمسح QR جوا
+// الشات بنفسه (مثلاً فقد chatId المحلي وانحظرت زيارته الجديدة) - بترجّع
+// له "زر امسح QR الآن" فوراً عند عميله. لا بتضيف نقاط ولا بتحسب زيارة
+// فورية - النقاط بتنحسب طبيعي بس لما هو فعلياً يمسح QR جوا الشات بنفسه
+// بعدها. شوف forceQrRescanAvailable بـwebChat.service.js للتفاصيل
+const manualVisit = asyncHandler(async (req, res) => {
+  const establishmentId = req.tenantId;
+  if (!establishmentId) throw new ApiError(400, "establishmentId مطلوب");
+
+  const { waId } = req.params;
+  const webChatService = require("../services/webChat.service");
+
+  try {
+    const result = await webChatService.forceQrRescanAvailable({ waId, establishmentId });
+    return ApiResponse(res, 200, result, "ظهر زر \"امسح QR الآن\" عند العميل");
+  } catch (err) {
+    throw new ApiError(400, err.message || "تعذّر تفعيل مسح QR لهاد العميل");
+  }
+});
+
 // DELETE /api/conversations/:waId   (بيحذف كل سجل رسائل المحادثة - ما بيمس حساب العميل ولا نقاطه)
 const deleteConversation = asyncHandler(async (req, res) => {
   const establishmentId = req.tenantId;
@@ -191,4 +212,4 @@ const deleteConversation = asyncHandler(async (req, res) => {
   return ApiResponse(res, 200, null, "تم حذف المحادثة");
 });
 
-module.exports = { listConversations, getConversation, sendMessage, toggleChatOverride, deleteConversation };
+module.exports = { listConversations, getConversation, sendMessage, toggleChatOverride, manualVisit, deleteConversation };

@@ -16,7 +16,7 @@
 
 const crypto = require("crypto");
 const { Server } = require("socket.io");
-const { Establishment, WebChatMessage, Customer, BotVisit, CustomerProfile } = require("../models");
+const { Establishment, WebChatMessage, Customer, BotVisit, CustomerProfile, WhatsAppSession } = require("../models");
 const whatsappService = require("./whatsapp.service");
 const { getAllowedOrigins } = require("../utils/clientOrigin");
 const pushService = require("./push.service");
@@ -580,6 +580,44 @@ async function setManualChatOverride({ waId, open }) {
   return { waId, adminChatOverride: Boolean(open) };
 }
 
+// 🆕 [مسح QR يدوي] بتسمح لصاحب المنشأة (من صفحة "المحادثات" بالداشبورد)
+// "يفتحلها المجال" لعميل معيّن يقدر يمسح QR من جديد - بديل لحالة عميل
+// ما قدر يمسح بنفسه (مثلاً فقد chatId المحلي بعد تغيير دومين/جهاز وضلّت
+// زيارته الجديدة محظورة، أو مجرد ما بعده عدّت ١٢ ساعة كاملة بس صاحب
+// المنشأة قرر يسمحله بزيارة جديدة بدري). هاي **ما بتحسب زيارة جديدة
+// فوراً ولا بتضيف نقاط** - بس بترجّع "زر امسح QR الآن" يظهر عند العميل
+// (showQrRescanIcon)، وبتفكّ قيد نافذة الـ١٢ ساعة عشان لو مسح فعلاً QR
+// جوا الشات (InChatQrScanner)، الزيارة تنحسب طبيعي حينها (شوف
+// handleReturnVisit بـwhatsapp.service.js) - يعني النقاط والعدّاد بس
+// بينضافوا لما هو فعلياً يمسح، مش لحظة ما صاحب المنشأة يضغط الزر هون.
+async function forceQrRescanAvailable({ waId, establishmentId }) {
+  if (!isValidWebChatId(waId)) throw new Error("هاد العميل مش عنده حساب شات ويب");
+
+  const customer = await Customer.findOne({ waId });
+  if (!customer) throw new Error("ما فينا نلاقي حساب لهاد العميل");
+
+  const profile = await CustomerProfile.findOne({ customerId: customer._id, establishmentId });
+  if (!profile) throw new Error("هاد العميل مش مسجّل بهاي المنشأة");
+
+  const followUpService = require("./followUp.service");
+  const visitWindowMs = followUpService.getVisitWindowMs();
+
+  // منرجّع lastVisitAt للوراء أكتر من نافذة الزيارة (١٢ ساعة افتراضياً) -
+  // هيك showQrRescanIcon (تحت) بيطلع true فوراً، وأي مسح QR حقيقي جوا
+  // الشات بعد هيك بينعتبر "زيارة جديدة" مقبولة (مش "ضمن نفس الزيارة")
+  profile.lastVisitAt = new Date(Date.now() - visitWindowMs - 60 * 1000);
+  await profile.save();
+
+  // العميل متصل حالياً (تاب/تطبيق مفتوح) - منبلّغه لايف يعيد مزامنة حالته
+  // (showQrRescanIcon...) فوراً بدون ما يحتاج يعمل ريفرش يدوي
+  const entry = activeChats.get(waId);
+  if (entry) {
+    entry.socket.emit("resync_requested");
+  }
+
+  return { waId, lastVisitAt: profile.lastVisitAt };
+}
+
 // 🩹 [إصلاح] بتخزّن رسالة بوت بتاريخ المحادثة بس، بدون أي محاولة إرسال
 // (لا socket ولا Push) - مصمّمة عشان تنستخدم من whatsapp.service.js
 // (دالة sendMessage العامة، شوف الشرح جنبها) لضمان إنه أي رسالة بوت
@@ -634,4 +672,5 @@ module.exports = {
   persistBotMessage,
   markMessageNeedsReminder,
   setManualChatOverride,
+  forceQrRescanAvailable,
 };
