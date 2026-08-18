@@ -8,6 +8,7 @@ const compression = require("compression");
 const routes = require("./routes");
 const { errorMiddleware, notFoundMiddleware } = require("./middleware/error.middleware");
 const { apiLimiter } = require("./middleware/rateLimit.middleware");
+const { getAllowedOrigins } = require("./utils/clientOrigin");
 
 const app = express();
 
@@ -38,10 +39,11 @@ app.use(
 app.use(compression());
 // بيقبل أكتر من origin مفصولين بفاصلة بمتغيّر CLIENT_ORIGIN (مثلاً:
 // "https://kajops.com,https://www.kajops.com") - مفيد لدعم النسخة بـ www
-// وبدونها مع بعض بدون الحاجة لـ redirect على مستوى DNS.
-const allowedOrigins = (process.env.CLIENT_ORIGIN || "*")
-  .split(",")
-  .map((o) => o.trim());
+// وبدونها مع بعض بدون الحاجة لـ redirect على مستوى DNS. (منطق التقسيم
+// موحّد هلق بـutils/clientOrigin.js - شوف الملف لتفاصيل ليش لازم يكون
+// موحّد؛ باقي الأماكن يلي كانت بتستخدم process.env.CLIENT_ORIGIN مباشرة
+// كنص خام كانت بتنكسر لما يصير فيه أكتر من دومين بالمتغيّر)
+const allowedOrigins = getAllowedOrigins();
 
 app.use(
   cors({

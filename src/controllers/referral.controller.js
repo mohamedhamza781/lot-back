@@ -4,6 +4,7 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { ReferralCode, Customer, Establishment } = require("../models");
+const { getPrimaryClientOrigin } = require("../utils/clientOrigin");
 
 // كود قصير (٦ محارف، أرقام وحروف كبيرة) - بنتأكد إنه فريد على مستوى المنصة
 // كلها (شوف unique index بالموديل)
@@ -31,7 +32,7 @@ async function generateUniqueCode() {
 // نعرف مين دخل عن طريق هاد الكود بالضبط (شوف extractReferralParams
 // بـwhatsapp.service.js لكيفية قراءتها والربط بالعميل المُحيل)
 function buildWebChatLink(establishment, code) {
-  const frontendOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+  const frontendOrigin = getPrimaryClientOrigin();
   return `${frontendOrigin}/chat/${establishment.slug}?src=qr&ref=${encodeURIComponent(code)}`;
 }
 

@@ -18,6 +18,7 @@ const crypto = require("crypto");
 const { Server } = require("socket.io");
 const { Establishment, WebChatMessage, Customer, BotVisit, CustomerProfile } = require("../models");
 const whatsappService = require("./whatsapp.service");
+const { getAllowedOrigins } = require("../utils/clientOrigin");
 const pushService = require("./push.service");
 
 // أقصى عدد رسائل قديمة منرجعها عند الانضمام (كافي لسياق محادثة كامل بدون
@@ -208,7 +209,16 @@ async function attachRedisAdapter(io) {
 function initWebChat(server) {
   io = new Server(server, {
     path: "/socket.io",
-    cors: { origin: process.env.CLIENT_ORIGIN || "*", credentials: true },
+    // 🩹 [إصلاح] كنا منمرر process.env.CLIENT_ORIGIN كنص خام مباشرة هون -
+    // شغّال طالما فيه دومين واحد بس بالمتغيّر، بس بمجرد ما صار فيه أكتر من
+    // دومين مفصولين بفاصلة (مثلاً "https://kajops.com,https://www.kajops.com"
+    // لدعم www وبدونها)، socket.io/cors كانت بتاخده كـ"نص حرفي واحد" مش
+    // كقائمة، فبيصير هيدر Access-Control-Allow-Origin قيمته النص كامل
+    // بالفاصلة - قيمة غير صالحة، فالمتصفح بيرفض الاتصال بغض النظر عن أي
+    // دومين المستخدم فاتح منه (يعني الشات اللحظي كان ممكن ينكسر كلياً على
+    // الاثنين). getAllowedOrigins() بترجع مصفوفة حقيقية (["https://kajops.com",
+    // "https://www.kajops.com"]) يلي socket.io بيتعامل معها صح كقائمة.
+    cors: { origin: getAllowedOrigins(), credentials: true },
     // 🩹 [Scalability] حد أقصى لحجم أي رسالة socket.io وحدة (بايت) - بدون
     // هاد، عميل واحد (أو هجوم) قادر يبعت payload ضخم (ميجابايتات) بكل
     // رسالة ويستهلك RAM/Bandwidth عالسيرفر بسرعة تحت حمل عالي

@@ -8,6 +8,7 @@ const pushService = require("../services/push.service");
 const cloudflareR2Service = require("../services/cloudflareR2.service");
 const cacheService = require("../services/cache.service");
 const { getActiveEstablishmentBySlug } = require("../utils/establishmentLookup");
+const { getPrimaryClientOrigin } = require("../utils/clientOrigin");
 const fs = require("fs/promises");
 
 // بترفع صورة محلية (بعد ما multer حفظها وimageOptimize ضغطها) على
@@ -76,7 +77,7 @@ const getManifest = asyncHandler(async (req, res) => {
   // المتصفح بيحلّهم بالنسبة لأصل الباك إند (غلط)، مش أصل الصفحة الفعلية،
   // وبيطلع تحذير "start_url ignored, should be same origin as document"
   // ويرفض التثبيت. لازم نبنيهم كرابط كامل بأصل الفرونت إند صراحة.
-  const frontendOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+  const frontendOrigin = getPrimaryClientOrigin();
 
   // لازم أيقونات صالحة دايماً (192 و512 كحد أدنى) وإلا Chrome ما بيعتبر
   // الموقع قابل للتثبيت أصلاً وما بيطلق beforeinstallprompt إطلاقاً - لو
@@ -423,7 +424,7 @@ const getQrCode = asyncHandler(async (req, res) => {
   const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
-  const frontendOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+  const frontendOrigin = getPrimaryClientOrigin();
   const checkinUrl = `${frontendOrigin}/chat/${establishment.slug}?src=qr`;
 
   const qrDataUrl = await QRCode.toDataURL(checkinUrl, {
