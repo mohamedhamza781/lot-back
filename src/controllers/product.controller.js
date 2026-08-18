@@ -2,6 +2,10 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { Product, Category } = require("../models");
+const cloudflareR2Service = require("../services/cloudflareR2.service");
+const { invalidateRoute } = require("../middleware/cache.middleware");
+
+const CACHE_PREFIX = "products";
 
 async function ensureCategoryBelongsToTenant(categoryId, establishmentId) {
   const category = await Category.findOne({ _id: categoryId, establishmentId });
@@ -46,6 +50,7 @@ const createProduct = asyncHandler(async (req, res) => {
     description: description && description.trim() ? description.trim() : null,
   });
 
+  await invalidateRoute(CACHE_PREFIX, establishmentId);
   return ApiResponse(res, 201, product, "تم إضافة الصنف");
 });
 
@@ -83,12 +88,30 @@ const updateProduct = asyncHandler(async (req, res) => {
     await ensureCategoryBelongsToTenant(updates.categoryId, establishmentId);
   }
 
+  // لو الصور تغيّرت، لازم نعرف الصور القديمة قبل التحديث عشان نحذف من R2
+  // بس الصور يلي طلعت فعلاً من القائمة الجديدة (مش كل الصور القديمة - ممكن
+  // نفس الصورة تضل موجودة لو ما تغيّر ترتيبها/محتواها)
+  let oldImageUrls = [];
+  if (images) {
+    const existing = await Product.findOne({ _id: req.params.id, establishmentId }).select("imageUrls imageUrl");
+    if (existing) {
+      oldImageUrls = existing.imageUrls?.length ? existing.imageUrls : existing.imageUrl ? [existing.imageUrl] : [];
+    }
+  }
+
   const product = await Product.findOneAndUpdate({ _id: req.params.id, establishmentId }, updates, {
     new: true,
     runValidators: true,
   });
   if (!product) throw new ApiError(404, "الصنف غير موجود");
 
+  if (images) {
+    const newImageUrls = new Set(images.imageUrls);
+    const removedImages = oldImageUrls.filter((url) => !newImageUrls.has(url));
+    if (removedImages.length) cloudflareR2Service.deleteImages(removedImages).catch(() => {});
+  }
+
+  await invalidateRoute(CACHE_PREFIX, establishmentId);
   return ApiResponse(res, 200, product, "تم تحديث الصنف");
 });
 
@@ -97,6 +120,13 @@ const deleteProduct = asyncHandler(async (req, res) => {
   const establishmentId = req.tenantId;
   const product = await Product.findOneAndDelete({ _id: req.params.id, establishmentId });
   if (!product) throw new ApiError(404, "الصنف غير موجود");
+
+  // بنحذف صور المنتج من Cloudflare R2 (لو كانت مخزّنة هناك أصلاً) عشان ما
+  // تضل تاكل مساحة تخزين مجاناً بعد حذف الصنف من المنيو
+  const imageUrls = product.imageUrls?.length ? product.imageUrls : product.imageUrl ? [product.imageUrl] : [];
+  if (imageUrls.length) cloudflareR2Service.deleteImages(imageUrls).catch(() => {});
+
+  await invalidateRoute(CACHE_PREFIX, establishmentId);
   return ApiResponse(res, 200, null, "تم حذف الصنف");
 });
 

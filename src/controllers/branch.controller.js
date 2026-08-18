@@ -2,6 +2,9 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { Branch } = require("../models");
+const { invalidateRoute } = require("../middleware/cache.middleware");
+
+const CACHE_PREFIX = "branches";
 
 // POST /api/branches
 const createBranch = asyncHandler(async (req, res) => {
@@ -22,6 +25,7 @@ const createBranch = asyncHandler(async (req, res) => {
     longitude: longitude === undefined || longitude === null || longitude === "" ? null : Number(longitude),
   });
 
+  await invalidateRoute(CACHE_PREFIX, businessId);
   return ApiResponse(res, 201, branch, "تم إضافة الفرع");
 });
 
@@ -56,6 +60,7 @@ const updateBranch = asyncHandler(async (req, res) => {
   });
   if (!branch) throw new ApiError(404, "الفرع غير موجود");
 
+  await invalidateRoute(CACHE_PREFIX, businessId);
   return ApiResponse(res, 200, branch, "تم تحديث الفرع");
 });
 
@@ -67,6 +72,7 @@ const deleteBranch = asyncHandler(async (req, res) => {
   const branch = await Branch.findOneAndDelete({ _id: req.params.id, businessId });
   if (!branch) throw new ApiError(404, "الفرع غير موجود");
 
+  await invalidateRoute(CACHE_PREFIX, businessId);
   return ApiResponse(res, 200, null, "تم حذف الفرع");
 });
 

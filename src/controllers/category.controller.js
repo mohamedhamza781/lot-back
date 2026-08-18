@@ -2,6 +2,9 @@ const asyncHandler = require("../utils/asyncHandler");
 const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { Category, Product } = require("../models");
+const { invalidateRoute } = require("../middleware/cache.middleware");
+
+const CACHE_PREFIX = "categories";
 
 // POST /api/categories
 const createCategory = asyncHandler(async (req, res) => {
@@ -10,6 +13,7 @@ const createCategory = asyncHandler(async (req, res) => {
   if (!name) throw new ApiError(400, "اسم الفئة مطلوب");
 
   const category = await Category.create({ establishmentId, name, order });
+  await invalidateRoute(CACHE_PREFIX, establishmentId);
   return ApiResponse(res, 201, category, "تم إضافة الفئة");
 });
 
@@ -35,6 +39,8 @@ const updateCategory = asyncHandler(async (req, res) => {
   });
   if (!category) throw new ApiError(404, "الفئة غير موجودة");
 
+  await invalidateRoute(CACHE_PREFIX, establishmentId);
+  await invalidateRoute("products", establishmentId); // اسم الفئة ممكن يظهر ضمن ردود المنتجات
   return ApiResponse(res, 200, category, "تم تحديث الفئة");
 });
 
@@ -49,6 +55,7 @@ const deleteCategory = asyncHandler(async (req, res) => {
   const category = await Category.findOneAndDelete({ _id: req.params.id, establishmentId });
   if (!category) throw new ApiError(404, "الفئة غير موجودة");
 
+  await invalidateRoute(CACHE_PREFIX, establishmentId);
   return ApiResponse(res, 200, null, "تم حذف الفئة");
 });
 

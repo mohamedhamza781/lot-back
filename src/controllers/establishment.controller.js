@@ -3,6 +3,8 @@ const ApiError = require("../utils/ApiError");
 const ApiResponse = require("../utils/ApiResponse");
 const { Establishment, PointsRule } = require("../models");
 const { isReservedSlug } = require("../utils/reservedSlugs");
+const cloudflareR2Service = require("../services/cloudflareR2.service");
+const { invalidateEstablishmentSlug } = require("../utils/establishmentLookup");
 
 // بيولّد slug من الاسم (عربي أو إنجليزي)، وبيضمن إنه فريد بإضافة رقم إذا لزم
 // - وكمان مش كلمة محجوزة (شوف reservedSlugs.js) لأنه صرنا نستخدم
@@ -107,11 +109,27 @@ const updateEstablishment = asyncHandler(async (req, res) => {
     delete updates.isActive;
   }
 
+  // لو اللوغو اتغيّر، بنحتفظ بالرابط القديم عشان نحذفه من R2 بعد التحديث
+  // (لو كان أصلاً مخزّن هناك) - نفس مبدأ حذف صور المنتجات
+  let oldLogoUrl = null;
+  if (updates.logoUrl !== undefined) {
+    const existing = await Establishment.findById(req.params.id).select("logoUrl slug");
+    oldLogoUrl = existing?.logoUrl || null;
+  }
+
   const establishment = await Establishment.findByIdAndUpdate(req.params.id, updates, {
     new: true,
     runValidators: true,
   });
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
+
+  if (oldLogoUrl && oldLogoUrl !== establishment.logoUrl) {
+    cloudflareR2Service.deleteImage(oldLogoUrl).catch(() => {});
+  }
+
+  // منسح الكاش الخاص بشات الويب لهاي المنشأة (اسم/لوغو/لون/حالة تفعيل...)
+  // عشان أي تعديل يظهر فوراً بدل ما يستنى انتهاء الـTTL
+  await invalidateEstablishmentSlug(establishment.slug);
 
   return ApiResponse(res, 200, establishment, "تم تحديث المنشأة");
 });

@@ -1155,6 +1155,7 @@ async function handlePhotoResponse({ msg, waId, phone, body, session }) {
     imageUrl,
     tableNumber: body || null,
     pointsAwarded: mealPhotoPoints,
+    channel: msg._isWebChat ? "web_chat" : "whatsapp",
   });
 
   if (profile) {

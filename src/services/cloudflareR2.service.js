@@ -70,4 +70,40 @@ async function uploadImage(localFilePath, folder = "lotality") {
   return `${base}/${key}`;
 }
 
-module.exports = { isConfigured, uploadImage };
+// بتحذف صورة من R2 اعتماداً على رابطها العام الكامل (نفس الرابط المخزّن
+// بالداتابيز - imageUrl). بتتجاهل بهدوء لو R2 مش مضبوط، أو لو الرابط مش
+// رابط R2 أصلاً (مثلاً رابط محلي قديم /uploads/... أو رابط خارجي)، عشان ما
+// نحاول نحذف شي مش إلنا. مستخدمة لما صورة تتحذف/تتستبدل بالمنيو أو لما
+// صور وجبات شات الويب تنتهي مدة الـ٢٤ ساعة تبعها (شوف media-cleanup.service.js)
+async function deleteImage(url) {
+  if (!isConfigured() || !url) return;
+
+  const base = process.env.CLOUDFLARE_R2_PUBLIC_URL.replace(/\/$/, "");
+  if (!url.startsWith(`${base}/`)) return; // مش صورة مخزّنة على R2 - ما في شي نحذفه
+
+  const key = url.slice(base.length + 1);
+  if (!key) return;
+
+  try {
+    const { DeleteObjectCommand } = require("@aws-sdk/client-s3");
+    const client = getClient();
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: process.env.CLOUDFLARE_R2_BUCKET_NAME,
+        Key: key,
+      })
+    );
+  } catch (err) {
+    // best-effort - فشل حذف صورة قديمة ما لازم يوقف عملية تحديث/حذف المنتج
+    console.error("cloudflareR2.service: فشل حذف صورة:", err.message);
+  }
+}
+
+// بتحذف عدة صور دفعة وحدة (متوازي) - مفيدة لما منتج فيه أكتر من صورة
+// (imageUrls) بينحذف أو بيتغيّر
+async function deleteImages(urls = []) {
+  const unique = [...new Set((urls || []).filter(Boolean))];
+  await Promise.all(unique.map((url) => deleteImage(url)));
+}
+
+module.exports = { isConfigured, uploadImage, deleteImage, deleteImages };

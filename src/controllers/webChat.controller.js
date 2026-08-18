@@ -6,6 +6,8 @@ const { Establishment, Customer, CustomerProfile, MealPhoto, Coupon, Promotion, 
 const webChatService = require("../services/webChat.service");
 const pushService = require("../services/push.service");
 const cloudflareR2Service = require("../services/cloudflareR2.service");
+const cacheService = require("../services/cache.service");
+const { getActiveEstablishmentBySlug } = require("../utils/establishmentLookup");
 const fs = require("fs/promises");
 
 // بترفع صورة محلية (بعد ما multer حفظها وimageOptimize ضغطها) على
@@ -39,7 +41,7 @@ const getVapidPublicKey = asyncHandler(async (req, res) => {
 // غير أيقونات صالحة بالـmanifest - قبل هالإصلاح كان icons: [] لو ما في
 // شعار، يعني زر/إشعار التثبيت ما كان يظهر أبداً لأي منشأة بلا شعار
 const getFallbackIcon = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   const color = establishment.menuPrimaryColor || "#0F5C47";
@@ -60,7 +62,7 @@ const getFallbackIcon = asyncHandler(async (req, res) => {
 // نستخدم manifest.json ثابت واحد لكل المنشآت. الفرونت إند بيربط هاد
 // الرابط ديناميكياً حسب الـslug الحالي (شوف WebChat.jsx)
 const getManifest = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   const logoAbsoluteUrl = establishment.logoUrl
@@ -182,7 +184,7 @@ const getManifest = asyncHandler(async (req, res) => {
   return res.status(200).json(manifest);
 });
 const subscribePush = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   const { chatId, subscription } = req.body;
@@ -207,7 +209,7 @@ const subscribePush = asyncHandler(async (req, res) => {
 // لو لسا مش مسجّل)، "selected" بيظهر بس لو الـchatId المرسل يعود لعميل
 // موجود ضمن قائمة العملاء المستهدفين - غير هيك منرجّع نص فاضي
 const getInfo = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   let promoText = establishment.promoText || "";
@@ -262,23 +264,39 @@ const getInfo = asyncHandler(async (req, res) => {
 // يلي رفعها، وكوبوناته (الشخصية + العامة النشطة). ما في أي auth هون -
 // نفس فلسفة راوتات المنيو العام، العميل بيوصلها بس بمعرفة chatId تبعه
 const getAccount = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   const { chatId } = req.query;
   if (!webChatService.isValidWebChatId(chatId)) throw new ApiError(400, "chatId غير صالح");
 
+  // كاش قصير جداً (١٥ ثانية) لبيانات "حسابي" (نقاط، زيارات، صور، كوبونات).
+  // مش زي كاش المنيو/إعدادات المنشأة - هاي بيانات بتتغيّر من أماكن كتير
+  // ومتفرقة بالكود (بوت الواتساب، صور الوجبات، الكوبونات، التقييمات،
+  // المعاملات اليدوية...)، فبدل ما نطارد كل نقطة تعديل ونمسح الكاش يدوياً
+  // منها (خطر ننسى وحدة ويضل رصيد قديم معروض)، اعتمدنا TTL قصير جداً
+  // كصمام أمان: يقلل الضغط عن الداتابيز لما نفس التبويب يتفتح/يترفرش كذا
+  // مرة بثواني، بدون ما الفرق يبين للعميل عملياً (أقصى تأخير ١٥ ثانية)
+  const ACCOUNT_CACHE_TTL_SECONDS = 15;
+  const cacheKey = `account:${establishment._id}:${chatId}`;
+  const cached = await cacheService.get(cacheKey);
+  if (cached) {
+    return ApiResponse(res, 200, cached);
+  }
+
   const customer = await Customer.findOne({ waId: chatId });
   if (!customer) {
     // لسا ما سجّل (ما بعتش اسمه/رقمه لحد هلق) - نرجّع بيانات فاضية بدل خطأ،
     // عشان الواجهة تقدر تعرض حالة "لسا ما في بيانات" بشكل طبيعي
-    return ApiResponse(res, 200, {
+    const emptyResponse = {
       registered: false,
       customer: null,
       profile: null,
       photos: [],
       coupons: [],
-    });
+    };
+    await cacheService.set(cacheKey, emptyResponse, ACCOUNT_CACHE_TTL_SECONDS);
+    return ApiResponse(res, 200, emptyResponse);
   }
 
   const [profile, photos, coupons, lastVisit] = await Promise.all([
@@ -314,7 +332,7 @@ const getAccount = asyncHandler(async (req, res) => {
     return (c.minPointsRequired || 0) <= currentPointsBalance;
   });
 
-  return ApiResponse(res, 200, {
+  const accountResponse = {
     registered: true,
     customer: { name: customer.name, phone: customer.phone, avatarUrl: customer.avatarUrl || null },
     profile: profile
@@ -348,7 +366,10 @@ const getAccount = asyncHandler(async (req, res) => {
       partnerName: c.partnerName || "",
       partnerAddress: c.partnerAddress || "",
     })),
-  });
+  };
+
+  await cacheService.set(cacheKey, accountResponse, ACCOUNT_CACHE_TTL_SECONDS);
+  return ApiResponse(res, 200, accountResponse);
 });
 
 // GET /api/web-chat/:slug/recover?phone=0599xxxxxx
@@ -357,7 +378,7 @@ const getAccount = asyncHandler(async (req, res) => {
 // وبالتالي فقد الـchatId المحفوظ محلياً (localStorage)، فبيقدر "يسترجع"
 // حسابه القديم بدل ما ينسجل من الصفر ويضيع نقاطه وكوبوناته
 const recoverAccount = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   const { phone } = req.query;
@@ -399,7 +420,7 @@ const recoverAccount = asyncHandler(async (req, res) => {
 // المتكررة) تنحسب فعلياً بالنظام؛ فتح الشات من غيره (تطبيق مثبّت، تاب
 // قديم...) بيفتح المحادثة عادي بس ما بيسجّل زيارة جديدة ولا نقاط.
 const getQrCode = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   const frontendOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
@@ -418,7 +439,7 @@ const getQrCode = asyncHandler(async (req, res) => {
 // بتستخدم لما العميل يرفع صورة الوجبة من واجهة شات الويب - بديل REST بسيط
 // عن استقبال ملفات ثنائية عبر socket.io (أعقد بدون فايدة حقيقية هون)
 const submitMealPhoto = asyncHandler(async (req, res) => {
-  const establishment = await Establishment.findOne({ slug: req.params.slug, isActive: true });
+  const establishment = await getActiveEstablishmentBySlug(req.params.slug);
   if (!establishment) throw new ApiError(404, "المنشأة غير موجودة");
 
   if (!req.file) throw new ApiError(400, "لازم ترفق صورة");
@@ -434,6 +455,10 @@ const submitMealPhoto = asyncHandler(async (req, res) => {
     imageUrl,
     tableNumber,
   });
+
+  // منسح كاش "حسابي" فوراً عشان الصورة الجديدة (والنقاط الناتجة عنها)
+  // تظهر مباشرة لو العميل رجع فتح تبويب حسابي، بدل ما يستنى TTL الـ١٥ ثانية
+  await cacheService.invalidate(`account:${establishment._id}:${chatId}`);
 
   return ApiResponse(res, 200, { imageUrl }, "تم رفع الصورة");
 });
@@ -452,6 +477,11 @@ const uploadAvatar = asyncHandler(async (req, res) => {
 
   customer.avatarUrl = await resolveUploadedImageUrl(req.file, `/uploads/meal-photos/${req.file.filename}`);
   await customer.save();
+
+  // منسح كاش "حسابي" لكل منشآت هاد العميل (avatarUrl مشترك عبر كل
+  // المنشآت - شوف Customer.js) - أبسط نمسح بنمط عام بدل ما نلف على كل
+  // establishmentId يمكن يكون العميل مسجّل فيها
+  await cacheService.invalidate(`account:*:${chatId}`);
 
   return ApiResponse(res, 200, { avatarUrl: customer.avatarUrl }, "تم تحديث صورة البروفايل");
 });

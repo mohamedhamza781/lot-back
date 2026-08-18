@@ -8,6 +8,7 @@ const { initWebChat } = require("./services/webChat.service");
 const followUpService = require("./services/followUp.service");
 const { startAtRiskScheduler } = require("./services/atRisk.service");
 const { startClassificationScheduler } = require("./services/classification.service");
+const { startMediaCleanupScheduler } = require("./services/mediaCleanup.service");
 
 const PORT = process.env.PORT || 5000;
 
@@ -43,6 +44,10 @@ async function start() {
   // هاي بتحدّث activityTier/recencyStatus على كل بروفايل، والتانية بترسل
   // تنبيهات "at_risk_alert" بقواعد إضافية (عدم نشاط بسيط + كسر نمط أسبوعي).
   startClassificationScheduler();
+
+  // حذف صور الوجبات (شات ويب بس) من Cloudflare R2 بعد ١٢ ساعة من رفعها -
+  // شوف services/mediaCleanup.service.js
+  startMediaCleanupScheduler();
 
   // 🩹 باگ جذري كان يوقف كل رسائل المتابعة المجدولة (تقييم، نهاية زيارة،
   // تخمين اسم الأكلة...) لعملاء شات الويب بالكامل: followUpService.configure()

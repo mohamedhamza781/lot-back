@@ -22,6 +22,25 @@ const mealPhotoSchema = new mongoose.Schema(
       default: null,
     },
 
+    // مصدر الصورة - web_chat (شات الويب) أو whatsapp (بوت واتساب الحقيقي).
+    // مستخدم فقط لتحديد أي الصور المرشحة للحذف التلقائي من Cloudflare R2
+    // بعد ١٢ ساعة (شوف media-cleanup.service.js) - طلب صاحب المنتج إنه بس
+    // صور شات الويب تتحذف تلقائياً (بوت واتساب مش مشمول).
+    channel: {
+      type: String,
+      enum: ["web_chat", "whatsapp"],
+      default: "whatsapp",
+    },
+
+    // تاريخ حذف الصورة فعلياً من R2 (لو انحذفت) - بيضل السجل والنقاط
+    // بالداتابيز حتى بعد حذف الصورة نفسها، بس imageUrl بيصير null عشان ما
+    // نعرض رابط مكسور. لو null، الصورة لسا موجودة (أو خارج نطاق الحذف
+    // التلقائي - مش من شات الويب، أو R2 مش مضبوط أصلاً)
+    imageDeletedAt: {
+      type: Date,
+      default: null,
+    },
+
     imageUrl: {
       type: String,
       required: true,
@@ -65,5 +84,8 @@ const mealPhotoSchema = new mongoose.Schema(
 
 mealPhotoSchema.index({ establishmentId: 1, createdAt: -1 });
 mealPhotoSchema.index({ establishmentId: 1, mealName: 1 });
+// مستخدم بـmedia-cleanup.service.js عشان يلاقي بسرعة صور شات الويب يلي
+// عدت ١٢ ساعة وما انحذفت من R2 لسا
+mealPhotoSchema.index({ channel: 1, imageDeletedAt: 1, createdAt: 1 });
 
 module.exports = mongoose.model("MealPhoto", mealPhotoSchema);
