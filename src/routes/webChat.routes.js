@@ -13,7 +13,7 @@ const {
 } = require("../controllers/webChat.controller");
 const uploadMealPhoto = require("../middleware/webChatUpload.middleware");
 const optimizeUploadedImage = require("../middleware/imageOptimize.middleware.js");
-const { publicLeadLimiter } = require("../middleware/rateLimit.middleware");
+const { publicLeadLimiter, mealPhotoLimiter } = require("../middleware/rateLimit.middleware");
 
 const router = express.Router();
 
@@ -48,7 +48,7 @@ router.post(
 
 router.post(
   "/:slug/photo",
-  publicLeadLimiter,
+  mealPhotoLimiter,
   (req, res, next) => {
     uploadMealPhoto.single("image")(req, res, (err) => {
       if (err) return next(err);

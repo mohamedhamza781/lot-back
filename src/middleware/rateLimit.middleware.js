@@ -87,4 +87,23 @@ const publicLeadLimiter = rateLimit({
   store: sharedStore,
 });
 
-module.exports = { loginLimiter, apiLimiter, refreshLimiter, publicLeadLimiter };
+// 🆕 حماية خاصة برفع صورة الوجبة من شات الويب (POST /web-chat/:slug/photo) -
+// منفصلة عن publicLeadLimiter (كانت متشاركة معه قبل هيك، ومعرّضة إنها
+// تخلص بسرعة من زباين تانيين عالـIP نفسه - مثلاً واي فاي مطعم واحد بيشارك
+// فيه عشرات الزباين نفس الـIP العام). هون:
+// 1) الحد أعلى بكتير (60 بدل 15) لأنه رفع صور الوجبات استخدام طبيعي
+//    ومتكرر جداً (كل زيارة إلها صورة)، مش سلوك مشبوه زي محاولات lead/recover.
+// 2) المفتاح slug+IP مش IP بس - عشان زباين منشأة ما ياخدوا من رصيد
+//    منشأة تانية على نفس الشبكة، وحتى جوا نفس المنشأة زبون واحد ما يقدر
+//    يستهلك حصة زباين تانيين على نفس الـIP بسرعة أكبر من اللازم.
+const mealPhotoLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req, res) => `${req.params?.slug || "no-slug"}:${ipKeyGenerator(req.ip)}`,
+  handler: rateLimitHandler,
+  store: sharedStore,
+});
+
+module.exports = { loginLimiter, apiLimiter, refreshLimiter, publicLeadLimiter, mealPhotoLimiter };
